@@ -30,6 +30,14 @@ on:
         required: false
         type: boolean
         default: true
+      release_tag:
+        description: "GitHub Release tag (optional; defaults to v<version>-build.<run_number>)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
 
 jobs:
   matrix-prep:
@@ -48,6 +56,8 @@ jobs:
   build:
     needs: matrix-prep
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     timeout-minutes: 360
     env:
       CCACHE_DIR: /home/runner/.cache/ccache
@@ -217,10 +227,79 @@ jobs:
           echo "=== FAILED COMMANDS ==="
           cat out/android-${{ matrix.arch }}_${{ inputs.build_type }}/siso_failed_commands.sh || true
 
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: TizenTubeCobalt-android-${{ matrix.arch }}-${{ inputs.build_type }}
-          path: |
-            src/out/android-${{ matrix.arch }}_${{ inputs.build_type }}/apks/*.apk
-            src/out/android-${{ matrix.arch }}_${{ inputs.build_type }}/*_apk/*.apk
+      - name: Upload APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          ARCH: ${{ matrix.arch }}
+          BUILD_TYPE: ${{ inputs.build_type }}
+          THIN_LTO: ${{ inputs.thin_lto }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_ID: ${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          OUT_DIR="src/out/android-${ARCH}_${BUILD_TYPE}"
+          RELEASE_DIR="${RUNNER_TEMP}/release_apks_${ARCH}_${BUILD_TYPE}"
+          rm -rf "$RELEASE_DIR"
+          mkdir -p "$RELEASE_DIR"
+
+          shopt -s nullglob
+          APK_FILES=("$OUT_DIR"/apks/*.apk "$OUT_DIR"/*_apk/*.apk)
+          if [ ${#APK_FILES[@]} -eq 0 ]; then
+            echo "Error: No APK files found in $OUT_DIR"
+            exit 1
+          fi
+
+          for apk in "${APK_FILES[@]}"; do
+            base_name=$(basename "$apk")
+            if [ ${#APK_FILES[@]} -eq 1 ]; then
+              dest_name="TizenTubeCobalt-android-${ARCH}-${BUILD_TYPE}.apk"
+            else
+              dest_name="TizenTubeCobalt-android-${ARCH}-${BUILD_TYPE}-${base_name}"
+            fi
+            cp "$apk" "$RELEASE_DIR/$dest_name"
+          done
+          ls -lh "$RELEASE_DIR"
+
+          if [ -n "$INPUT_RELEASE_TAG" ]; then
+            RELEASE_TAG="$INPUT_RELEASE_TAG"
+            RELEASE_TITLE="TizenTube Cobalt ${RELEASE_TAG}"
+          else
+            VERSION_NAME=$(sed -n 's/^[[:space:]]*version_name[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' src/cobalt/android/BUILD.gn | head -n 1 || true)
+            if [ -n "$VERSION_NAME" ]; then
+              RELEASE_TAG="v${VERSION_NAME}-build.${RUN_NUMBER}"
+              RELEASE_TITLE="TizenTube Cobalt v${VERSION_NAME} (Build #${RUN_NUMBER})"
+            else
+              RELEASE_TAG="build-${RUN_NUMBER}"
+              RELEASE_TITLE="TizenTube Cobalt (Build #${RUN_NUMBER})"
+            fi
+          fi
+
+          RELEASE_NOTES=$(printf "Automated build for TizenTube Cobalt.\n\n- Build Type: %s\n- ThinLTO: %s\n- Commit: %s\n- Workflow Run: %s/%s/actions/runs/%s\n" \
+            "$BUILD_TYPE" "$THIN_LTO" "$COMMIT_SHA" "${{ github.server_url }}" "$GH_REPO" "$RUN_ID")
+
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            if ! gh release create "$RELEASE_TAG" \
+              --target "$COMMIT_SHA" \
+              --title "$RELEASE_TITLE" \
+              --notes "$RELEASE_NOTES"; then
+              # Another matrix job may have created the release concurrently; wait for it to become visible.
+              created=false
+              for _ in 1 2 3 4 5; do
+                sleep 2
+                if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+                  created=true
+                  break
+                fi
+              done
+              if [ "$created" != "true" ]; then
+                echo "Error: Failed to create or find release $RELEASE_TAG"
+                exit 1
+              fi
+            fi
+          fi
+
+          gh release upload "$RELEASE_TAG" "$RELEASE_DIR"/*.apk --clobber
