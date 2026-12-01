@@ -33,8 +33,10 @@ import android.hardware.input.InputManager;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.os.Build;
+import android.os.Debug;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.provider.Settings;
 import android.util.Rational;
 import android.view.Display;
@@ -46,6 +48,7 @@ import android.view.accessibility.CaptioningManager;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import dev.cobalt.media.AudioOutputManager;
+import dev.cobalt.media.ExoPlayerManager;
 import dev.cobalt.media.VideoSurfaceView;
 import dev.cobalt.util.DisplayUtil;
 import dev.cobalt.util.Holder;
@@ -65,6 +68,7 @@ import java.util.TimeZone;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import org.chromium.base.CommandLine;
+import org.chromium.base.memory.CobaltMemoryInfoBridge;
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
 import org.jni_zero.NativeMethods;
@@ -103,6 +107,7 @@ public class BaseStarboardBridge {
   private final CobaltTextToSpeechHelper mTtsHelper;
   // TODO(cobalt): Re-enable these classes or remove if unnecessary.
   private final AudioOutputManager mAudioOutputManager;
+  private final ExoPlayerManager mExoPlayerManager;
   private final AudioPermissionRequester mAudioPermissionRequester;
   private final ResourceOverlay mResourceOverlay;
   private final AdvertisingId mAdvertisingId;
@@ -149,6 +154,7 @@ public class BaseStarboardBridge {
   private final long mTimeNanosecondsPerMicrosecond = 1000;
   private static final String YTS_CERT_SCOPE_SYSTEM_PROPERTY = "ro.vendor.youtube.cert_scope";
   private static final String DEFAULT_DEVICE_NAME = "Android";
+  private static final int INVALID_GRAPHICS_MEMORY_KB = -1;
   private static volatile Boolean sWasLowMemoryKilledForTesting;
   private final Natives mNatives = BaseStarboardBridgeJni.get();
 
@@ -170,11 +176,13 @@ public class BaseStarboardBridge {
     mSysConfigChangeReceiver = null;
     mTtsHelper = null;
     mAudioOutputManager = new AudioOutputManager(appContext);
+    mExoPlayerManager = new ExoPlayerManager(appContext);
     mAudioPermissionRequester = null;
     mResourceOverlay = new ResourceOverlay(appContext);
     mAdvertisingId = null;
     mIsAmatiDevice = false;
     mNativeApp = 0;
+    sInstance = this;
   }
 
   public BaseStarboardBridge(
@@ -198,6 +206,7 @@ public class BaseStarboardBridge {
     mSysConfigChangeReceiver = new CobaltSystemConfigChangeReceiver(appContext, mStopRequester);
     mTtsHelper = new CobaltTextToSpeechHelper(appContext);
     mAudioOutputManager = new AudioOutputManager(appContext);
+    mExoPlayerManager = new ExoPlayerManager(appContext);
     mAudioPermissionRequester = new AudioPermissionRequester(appContext, activityHolder);
     mResourceOverlay = new ResourceOverlay(appContext);
     mAdvertisingId = new AdvertisingId(appContext);
@@ -760,6 +769,11 @@ public class BaseStarboardBridge {
     return mAudioOutputManager;
   }
 
+  @CalledByNative
+  ExoPlayerManager getExoPlayerManager() {
+    return mExoPlayerManager;
+  }
+
   /** Returns Java layer implementation for AudioPermissionRequester */
   @SuppressWarnings("unused")
   @CalledByNative
@@ -1292,10 +1306,36 @@ public class BaseStarboardBridge {
   protected void hideSplashScreen() {}
 
   @CalledByNative
+  protected void onPrimaryMainFrameNavigationStarted() {}
+
+  @CalledByNative
   protected void setStartupMilestone(int milestone) {}
 
   @CalledByNative
   protected void setStartupDiagnosisInfo(String key, String value) {}
+
+  /**
+   * Returns the "summary.graphics" value of ActivityManager memory info for this process, in KB, or
+   * INVALID_GRAPHICS_MEMORY_KB if it can't be read.
+   */
+  @CalledByNative
+  public int getUsedGraphicsMemoryKb() {
+    ActivityManager activityManager =
+        (ActivityManager) mAppContext.getSystemService(Context.ACTIVITY_SERVICE);
+    if (activityManager == null) {
+      return INVALID_GRAPHICS_MEMORY_KB;
+    }
+    try {
+      Debug.MemoryInfo[] infos = activityManager.getProcessMemoryInfo(new int[] {Process.myPid()});
+      if (infos == null || infos.length == 0 || infos[0] == null) {
+        return INVALID_GRAPHICS_MEMORY_KB;
+      }
+      return CobaltMemoryInfoBridge.getGraphicsMemoryKb(infos[0]);
+    } catch (RuntimeException e) {
+      Log.w(TAG, "Unable to read process memory info", e);
+      return INVALID_GRAPHICS_MEMORY_KB;
+    }
+  }
 
   @CalledByNative
   public boolean getWasLowMemoryKilled() {

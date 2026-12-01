@@ -183,6 +183,23 @@ BASE_FEATURE_PARAM(int,
                    "max_memory_for_prepaint_percentage",
                    0);
 
+BASE_FEATURE(kCobaltStorageCleanup,
+             "CobaltStorageCleanup",
+             FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kCobaltAnimationTileLookahead,
+             "CobaltAnimationTileLookahead",
+#if BUILDFLAG(IS_ANDROID)
+             FEATURE_DISABLED_BY_DEFAULT);
+#else
+             FEATURE_ENABLED_BY_DEFAULT);
+#endif
+
+BASE_FEATURE_PARAM(double,
+                   kCobaltAnimationTileLookaheadMaxViewportFraction,
+                   &kCobaltAnimationTileLookahead,
+                   "max_viewport_fraction",
+                   0.4);
 #if BUILDFLAG(IS_ANDROID)
 BASE_FEATURE(kCobaltAndroidDisplayCriticalInProcessRenderer,
              "CobaltAndroidDisplayCriticalInProcessRenderer",

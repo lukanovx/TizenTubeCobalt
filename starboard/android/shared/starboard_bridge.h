@@ -17,6 +17,8 @@
 
 #include <jni.h>
 
+#include <optional>
+
 #include "base/android/jni_android.h"
 #include "base/android/scoped_java_ref.h"
 #include "base/memory/singleton.h"
@@ -66,6 +68,7 @@ class StarboardBridge {
   std::string GetFriendlyName(JNIEnv* env);
   double GetScreenDiagonal(JNIEnv* env);
   bool GetWasLowMemoryKilled(JNIEnv* env);
+  std::optional<int> GetUsedGraphicsMemoryKb(JNIEnv* env);
 
   void CloseApp(JNIEnv* env);
   void RequestStop(JNIEnv* env, jint error_level);
@@ -99,6 +102,8 @@ class StarboardBridge {
 
   jni_zero::ScopedJavaLocalRef<jobject> GetAudioOutputManager(JNIEnv* env);
 
+  jni_zero::ScopedJavaLocalRef<jobject> GetExoPlayerManager(JNIEnv* env);
+
   std::string GetUserAgentAuxField(JNIEnv* env) const;
 
   bool IsAmatiDevice(JNIEnv* env) const;
@@ -116,6 +121,7 @@ class StarboardBridge {
   void CloseAllCobaltService(JNIEnv* env) const;
 
   void HideSplashScreen(JNIEnv* env) const;
+  void OnPrimaryMainFrameNavigationStarted(JNIEnv* env) const;
 
   // TizenTube Cobalt APIs
   bool InstallAppFromURL(JNIEnv* env, const char* url) const;

@@ -110,15 +110,26 @@ extern const base::Feature kDisableSplashScreen;
 // Forces the display of a video as the splash screen.
 extern const base::Feature kForceVideoSplashScreen;
 
+// Enables reading the splash screen assets that the WebApp cached with the
+// Cache API of the splash domain (splash.webm, splash.png). When disabled, the
+// splash screen uses its built-in assets without reading the cache. Disabled by
+// default, so that Finch's crash safe mode (the empty experiment config)
+// reverts to the built-in assets if a cached asset crashes Cobalt at startup,
+// and so that Finch can turn it off as a kill switch.
+// Locally: --enable-features=EnableCachedSplashFile
+BASE_DECLARE_FEATURE(kEnableCachedSplashFile);
+
 // Enables overriding the splash screen configuration with the params below.
 BASE_DECLARE_FEATURE(kSplashScreenConfig);
 
-// How long after the splash screen finishes loading Cobalt switches to the main
-// WebContents, once that has loaded (default: 1500ms). If SplashScreenConfig is
-// enabled, it is also passed to the splash screen as the "timeout" query param
-// (in ms), and the built-in splash screen stays up until then instead of
-// closing when its animation ends. Values need a unit, e.g., "3s" or "2500ms".
-// Locally: --enable-features=SplashScreenConfig:timeout/3s
+// How long after the splash screen starts Cobalt switches to the main
+// WebContents, once that has loaded (default: 1500ms). The splash screen starts
+// when its page finishes loading or, for a video, when the video starts
+// playing, within 2s. If SplashScreenConfig is enabled, it is also passed
+// to the splash screen as the "timeout" query param (in ms), and the built-in
+// splash screen stays up until then instead of closing when its animation
+// ends. Values need a unit, e.g., "3s" or "2500ms".
+// Locally: --enable-features=SplashScreenConfig:SplashScreenConfig_timeout/3s
 BASE_DECLARE_FEATURE_PARAM(base::TimeDelta, kSplashScreenTimeoutParam);
 
 #if !BUILDFLAG(COBALT_IS_RELEASE_BUILD)
@@ -154,8 +165,8 @@ extern const base::FeatureParam<int> kGpuMemoryAblationSizeMBParam;
 // Delay before performing GPU memory ablation (default: 0s).
 extern const base::FeatureParam<base::TimeDelta> kGpuMemoryAblationDelayParam;
 
-// Enables Cobalt System Memory Pressure Evaluator on Starboard platforms.
-extern const base::Feature kCobaltSystemMemoryPressureEvaluator;
+// Enables Cobalt memory pressure evaluators.
+extern const base::Feature kEnableCobaltMemoryPressureEvaluator;
 
 // Threshold fraction of process memory budget for moderate memory pressure.
 extern const base::FeatureParam<double>
@@ -172,10 +183,6 @@ extern const base::FeatureParam<int> kCobaltMemoryPressureBudgetMBParam;
 // Polling interval in seconds for memory pressure evaluation.
 extern const base::FeatureParam<int>
     kCobaltMemoryPressurePollIntervalSecondsParam;
-
-// Cooldown period in seconds before re-notifying listeners of sustained
-// pressure.
-extern const base::FeatureParam<int> kCobaltMemoryPressureCooldownSecondsParam;
 
 // Hands the Cobalt client hint headers to the network service once, through
 // NetworkContextParams, instead of installing a TrustedURLLoaderHeaderClient
@@ -204,6 +211,22 @@ BASE_DECLARE_FEATURE(kCobaltProcessStateSummary);
 BASE_DECLARE_FEATURE_PARAM(base::TimeDelta,
                            kProcessStateSummaryMinFlushIntervalParam);
 #endif  // BUILDFLAG(IS_ANDROID)
+
+// Deduplicates prior-session BrowserStabilityMetrics .pma files (single
+// authoritative startup reader/merger) and Android ApplicationExitInfo records
+// across sessions.
+BASE_DECLARE_FEATURE(kCobaltStabilityMetricsDeduplication);
+
+// Preconnects to the initial launch URL origin during PreMainMessageLoopRun()
+// while WebContents creation is deferred to ShellManager.launchShell(), so DNS
+// resolution and TCP/TLS handshakes overlap with browser/UI startup before the
+// first navigation starts.
+BASE_DECLARE_FEATURE(kCobaltStartupPreconnect);
+
+// Also writes HttpServerProperties to disk when the app is paused, instead of
+// leaving it to its 60 s write-coalescing timer, which a background kill does
+// not honor.
+BASE_DECLARE_FEATURE(kCobaltFlushHttpServerPropertiesOnPause);
 
 }  // namespace features
 }  // namespace cobalt
