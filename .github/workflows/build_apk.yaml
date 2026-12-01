@@ -41,7 +41,7 @@ permissions:
 
 jobs:
   matrix-prep:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       targets: ${{ steps.set-matrix.outputs.targets }}
     steps:
@@ -55,7 +55,7 @@ jobs:
 
   build:
     needs: matrix-prep
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     timeout-minutes: 360
@@ -182,13 +182,13 @@ jobs:
           autoninja -C out/android-${{ matrix.arch }}_${{ inputs.build_type }} cobalt_apk
 
       - name: Print ccache statistics
-        if: always() && inputs.use_ccache
+        if: always() && inputs.use_ccache && steps.compile.outcome != 'skipped'
         run: |
           echo "=== ccache stats after compile ==="
           ccache -s
 
       - name: Stop Background Compilers & Archive ccache
-        if: always() && inputs.use_ccache
+        if: always() && inputs.use_ccache && steps.compile.outcome != 'skipped'
         run: |
           echo "Stopping lingering compiler processes..."
           killall -9 ninja autoninja clang++ clang ccache 2>/dev/null || true
@@ -212,7 +212,7 @@ jobs:
           ls -lh /home/runner/ccache_archive/ccache.tar
 
       - name: Save ccache
-        if: always() && inputs.use_ccache
+        if: always() && inputs.use_ccache && steps.compile.outcome != 'skipped'
         uses: actions/cache/save@v4
         with:
           path: /home/runner/ccache_archive/ccache.tar
