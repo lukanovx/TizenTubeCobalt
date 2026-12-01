@@ -69,8 +69,9 @@ class MODULES_EXPORT H5vcc final : public ScriptWrappable,
 
   H5vccSettings* settings() { return settings_; }
 
-  H5vccTizenTube* tizentube() { return tizentube_; }
   H5vccNativeStability* nativeStability() { return native_stability_; }
+
+  H5vccTizenTube* tizentube() { return tizentube_; }
 
   void Trace(Visitor*) const override;
 

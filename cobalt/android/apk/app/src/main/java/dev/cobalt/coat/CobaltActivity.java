@@ -400,7 +400,8 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
     }
     // Gamepad buttons, volume keys, and certain partner-handled keys should bypass IME.
     if (KeyEvent.isGamepadButton(keyCode) || KeyboardUtils.isPartnerFallbackKey(keyCode)
-        || keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+        || keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+        || keyCode == KeyEvent.KEYCODE_VOLUME_MUTE) {
       return super.onKeyDown(keyCode, event);
     }
     return dispatchKeyEventToIme(keyCode, KeyEvent.ACTION_DOWN) || super.onKeyDown(keyCode, event);
@@ -409,7 +410,8 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
   @Override
   public boolean onKeyUp(int keyCode, KeyEvent event) {
     if (KeyEvent.isGamepadButton(keyCode) || KeyboardUtils.isPartnerFallbackKey(keyCode)
-        || keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+        || keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+        || keyCode == KeyEvent.KEYCODE_VOLUME_MUTE) {
       return super.onKeyUp(keyCode, event);
     }
     if (keyCode == KeyEvent.KEYCODE_BACK) {
@@ -503,6 +505,8 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
   protected void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
 
+    startDIALServers();
+    
     setupStartupGuard();
     // Start DIAL servers as fallback (in case boot receiver didn't trigger)
     startDIALServers();
@@ -600,7 +604,6 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
   @Override
   protected void onStart() {
     StartupGuard.getInstance().setStartupMilestone(StartupGuard.ACTIVITY_ON_RESUME);
-
     // Start DIAL servers for casting discovery
     startDIALServers();
     if (isDevelopmentBuild()) {
