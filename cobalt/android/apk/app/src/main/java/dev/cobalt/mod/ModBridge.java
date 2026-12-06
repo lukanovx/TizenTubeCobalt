@@ -257,10 +257,12 @@ public class ModBridge implements CobaltJavaScriptAndroidObject {
           (DisplayManager) mAppContext.getSystemService(Context.DISPLAY_SERVICE);
       if (displayManager != null) {
         int pref = displayManager.getMatchContentFrameRateUserPreference();
-        if (pref == DisplayManager.MATCH_CONTENT_FRAMERATE_NEVER) {
+        if (pref == DisplayManager.MATCH_CONTENT_FRAMERATE_NEVER && frameRate > 0f) {
           return;
         }
-        if (pref == DisplayManager.MATCH_CONTENT_FRAMERATE_SEAMLESSS_ONLY) {
+        if (frameRate == 0f) {
+          strategy = Surface.CHANGE_FRAME_RATE_ALWAYS;
+        } else if (pref == DisplayManager.MATCH_CONTENT_FRAMERATE_SEAMLESSS_ONLY) {
           strategy = Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS;
         } else {
           strategy = Surface.CHANGE_FRAME_RATE_ALWAYS;
