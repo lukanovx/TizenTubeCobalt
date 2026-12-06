@@ -1,56 +1,26 @@
-# 💠 TizenTube Cobalt
+# Cobalt TV (Custom Build)
 
-<p align="center">
-    <img width="600px" src=".github/assets/TizenTube Cobalt Banner.png">
-    <br>
-</p>
+A streamlined, personal Android TV build based on Google's [Cobalt](https://github.com/youtube/cobalt) runtime with built-in ad blocking, [SponsorBlock](https://sponsor.ajay.app/) support, and lightweight playback settings.
 
-**TizenTube Cobalt** is an app based on [Cobalt](https://cobalt.dev) that enhances your favourite streaming website viewing experience by removing ads, adding [SponsorBlock](https://sponsor.ajay.app/) support, and providing useful features like video speed control.
+## Architecture
 
-<details>
-<summary><strong>What is Cobalt?</strong></summary>
+Instead of patching Chromium/Blink internals or loading remote userscripts from external CDNs, this build uses Cobalt's native extension points:
 
-Cobalt is a lightweight, cross-platform application container and runtime for HTML5-based apps, originally developed by Google for embedded and resource-constrained devices (like smart TVs, set-top boxes, and game consoles). It implements a subset of the W3C HTML5 standard and runs web apps with high performance on a wide range of hardware.
+- **Document-start JS injection** via Cobalt's built-in `JsCommunicationHost` (`AddDocumentStartJavaScript`) using a locally bundled script.
+- **Native Java↔JS bridge** via `CobaltJavaScriptAndroidObject` (`@CobaltJavaScriptInterface`) for SponsorBlock API requests, settings persistence, Auto Frame Rate, and Picture-in-Picture—requiring zero Blink CSP or Mojo patches.
+- **Seek-safe AdBlock & SponsorBlock** with surgical InnerTube response filtering and no User-Agent spoofing.
 
-</details>
+## Features
 
-## ✨ Features
+- **Ad Blocker**: Removes video, feed, and Shorts ads without touching playback contexts or global `JSON.stringify`.
+- **SponsorBlock**: Automatically skips sponsor segments via a cached native bridge without interfering with manual seeking.
+- **Playback Settings**: Lightweight D-pad settings overlay (AdBlock, SponsorBlock categories, playback speed, Auto Frame Rate).
 
-- 🛑 **Ad Blocker**: Enjoy your favourite streaming website without interruptions from ads.
-- ❗ **SponsorBlock Support**: Automatically skip sponsored segments in videos.
-- ⏭️ **Video Speed Control**: Adjust playback speed to your preference.
-- 🔺 **[DeArrow](https://dearrow.ajay.app/) Support**: Remove clickbait and misleading video titles.
-- ➕ **More to come!** Request features via [issues](https://github.com/reisxd/TizenTube/issues/new).
+## Building
 
-## ⬇️ Download
+APKs are built via the GitHub Actions workflow in [`.github/workflows/build_apk.yaml`](.github/workflows/build_apk.yaml) (`workflow_dispatch`).
 
-Get the latest release for your platform:
+## Credits & Licensing
 
-<p align="left">
-    <a href="https://github.com/reisxd/TizenTubeCobalt/releases/latest">
-        <picture>
-            <img width="250px"
-                src=".github/assets/TizenTube Download Latest Release Button.png" />
-        </picture>
-    </a>
-</p>
-
-
-**AFTVNews code:** `6366500`
-> 💡 For a better experience, preferably use TizenTube Cobalt on a [**Google TV certified device.**](https://www.androidtv-guide.com/)
-
-## ❓ How to Install
-
-1. Download the latest release from the link above.
-2. Sideload or install the app on your device (using a file manager, ADB, or platform-specific method).
-3. Open the app and enjoy an enhanced streaming experience!
-
-## 🌐 Community & Support
-
-| Links |
-| ------------- |
-| [r/TizenTube Subreddit](https://www.reddit.com/r/TizenTube/)  |
-| [Discord Server](https://discord.gg/m2P7v8Y2qR)  | 
-| [Telegram](https://t.me/tizentubeofficial)  |
-| [Matrix Space](https://matrix.to/#/!BLE5ubNYktI30e8K0j:matrix.6513006.xyz)  |
-| [Report Issues / Request Features](https://github.com/reisxd/tizenTubeCobalt/issues)  |
+- Built on Google's [Cobalt](https://github.com/youtube/cobalt) (Apache-2.0 / BSD-3-Clause).
+- Inspired by [reisxd/TizenTubeCobalt](https://github.com/reisxd/TizenTubeCobalt) and [SponsorBlock](https://sponsor.ajay.app/).

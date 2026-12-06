@@ -1,0 +1,623 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Clean, seek-safe YouTube TV enhancement module injected at document_start
+ * via Cobalt's JsCommunicationHost. Communicates with Android natively via
+ * window.CobaltModBridge (CobaltJavaScriptAndroidObject).
+ */
+(function () {
+  'use strict';
+
+  if (window.__cobaltModLoaded) return;
+  if (!/(^|\.)youtube\.com$/i.test(location.hostname || '')) return;
+  window.__cobaltModLoaded = true;
+
+  const bridge = () => (typeof window.CobaltModBridge !== 'undefined' ? window.CobaltModBridge : null);
+
+  // ---------------------------------------------------------------------------
+  // 1. Settings (persisted via ModBridge SharedPreferences, localStorage fallback)
+  // ---------------------------------------------------------------------------
+  const DEFAULT_SETTINGS = {
+    adblock: true,
+    sponsorblock: true,
+    sbToasts: true,
+    hideShorts: false,
+    autoFrameRate: false,
+    playbackSpeed: 1.0,
+    sbCategories: {
+      sponsor: true,
+      selfpromo: true,
+      intro: false,
+      outro: false,
+      interaction: false,
+      preview: false,
+      filler: false,
+      music_offtopic: false,
+    },
+  };
+
+  function loadSettings() {
+    let raw = null;
+    try {
+      const b = bridge();
+      if (b && b.getSettingsJson) raw = b.getSettingsJson();
+    } catch (_) {}
+    if (!raw || raw === '{}') {
+      try {
+        raw = localStorage.getItem('cobalt_mod_settings');
+      } catch (_) {}
+    }
+    try {
+      const parsed = raw ? JSON.parse(raw) : {};
+      return {
+        ...DEFAULT_SETTINGS,
+        ...parsed,
+        sbCategories: {
+          ...DEFAULT_SETTINGS.sbCategories,
+          ...(parsed.sbCategories || {}),
+        },
+      };
+    } catch (_) {
+      return { ...DEFAULT_SETTINGS, sbCategories: { ...DEFAULT_SETTINGS.sbCategories } };
+    }
+  }
+
+  let settings = loadSettings();
+
+  function saveSettings() {
+    const json = JSON.stringify(settings);
+    try {
+      const b = bridge();
+      if (b && b.saveSettingsJson) b.saveSettingsJson(json);
+    } catch (_) {}
+    try {
+      localStorage.setItem('cobalt_mod_settings', json);
+    } catch (_) {}
+  }
+
+  // ---------------------------------------------------------------------------
+  // 2. Surgical InnerTube AdBlock (fetch + XHR only; NO JSON.stringify hook)
+  // ---------------------------------------------------------------------------
+  const INNERTUBE_RE = /\/youtubei\/v1\/(player|next|browse|search|reel\/)/i;
+
+  function sanitizeShelves(contents) {
+    if (!Array.isArray(contents)) return contents;
+    const out = [];
+    for (let i = 0; i < contents.length; i++) {
+      const item = contents[i];
+      if (!item) continue;
+      if (settings.adblock && item.adSlotRenderer) continue;
+      if (settings.hideShorts && item.shelfRenderer) {
+        if (item.shelfRenderer.tvhtml5ShelfRendererType === 'TVHTML5_SHELF_RENDERER_TYPE_SHORTS') {
+          continue;
+        }
+      }
+      const listItems = item.shelfRenderer?.content?.horizontalListRenderer?.items;
+      if (Array.isArray(listItems)) {
+        item.shelfRenderer.content.horizontalListRenderer.items = listItems.filter((tile) => {
+          if (!tile) return false;
+          if (settings.adblock && tile.adSlotRenderer) return false;
+          if (settings.hideShorts) {
+            if (tile.tileRenderer?.tvhtml5ShelfRendererType === 'TVHTML5_TILE_RENDERER_TYPE_SHORTS') return false;
+            if (tile.lockupViewModel?.contentType === 'LOCKUP_CONTENT_TYPE_SHORT') return false;
+            if (tile.tileRenderer?.onSelectCommand?.reelWatchEndpoint) return false;
+          }
+          return true;
+        });
+      }
+      out.push(item);
+    }
+    return out;
+  }
+
+  function sanitizeInnerTubeJson(data) {
+    if (!data || typeof data !== 'object') return data;
+    try {
+      if (settings.adblock) {
+        if (data.adPlacements) data.adPlacements = [];
+        if (data.adSlots) data.adSlots = [];
+        if (data.playerAds) data.playerAds = [];
+        if (Array.isArray(data.entries)) {
+          data.entries = data.entries.filter(
+            (e) => !e?.command?.reelWatchEndpoint?.adClientParams?.isAd
+          );
+        }
+      }
+
+      const tvBrowse =
+        data.contents?.tvBrowseRenderer?.content?.tvSurfaceContentRenderer?.content
+          ?.sectionListRenderer;
+      if (tvBrowse?.contents) {
+        tvBrowse.contents = sanitizeShelves(tvBrowse.contents);
+      }
+
+      if (data.contents?.sectionListRenderer?.contents) {
+        data.contents.sectionListRenderer.contents = sanitizeShelves(
+          data.contents.sectionListRenderer.contents
+        );
+      }
+
+      if (data.continuationContents?.sectionListContinuation?.contents) {
+        data.continuationContents.sectionListContinuation.contents = sanitizeShelves(
+          data.continuationContents.sectionListContinuation.contents
+        );
+      }
+
+      const pivot = data.contents?.singleColumnWatchNextResults?.pivot?.sectionListRenderer;
+      if (pivot?.contents) {
+        pivot.contents = sanitizeShelves(pivot.contents);
+      }
+    } catch (_) {}
+    return data;
+  }
+
+  // Patch fetch() strictly for InnerTube JSON endpoints
+  if (typeof window.fetch === 'function') {
+    const origFetch = window.fetch;
+    window.fetch = function (input, init) {
+      const url = typeof input === 'string' ? input : input?.url || '';
+      if (!INNERTUBE_RE.test(url)) {
+        return origFetch.apply(this, arguments);
+      }
+      return origFetch.apply(this, arguments).then((resp) => {
+        if (!resp || !resp.ok) return resp;
+        const ct = resp.headers?.get('content-type') || '';
+        if (!ct.includes('json')) return resp;
+        return resp
+          .clone()
+          .text()
+          .then((text) => {
+            try {
+              const sanitized = JSON.stringify(sanitizeInnerTubeJson(JSON.parse(text)));
+              const headers = new Headers(resp.headers);
+              headers.delete('content-length');
+              return new Response(sanitized, {
+                status: resp.status,
+                statusText: resp.statusText,
+                headers,
+              });
+            } catch (_) {
+              return resp;
+            }
+          })
+          .catch(() => resp);
+      });
+    };
+  }
+
+  // Patch XMLHttpRequest strictly for InnerTube JSON endpoints
+  if (typeof XMLHttpRequest !== 'undefined') {
+    const origOpen = XMLHttpRequest.prototype.open;
+    const textDesc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'responseText');
+    const respDesc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'response');
+
+    XMLHttpRequest.prototype.open = function (method, url) {
+      this.__cobaltModUrl = typeof url === 'string' ? url : '';
+      this.__cobaltModSanitized = undefined;
+      return origOpen.apply(this, arguments);
+    };
+
+    const getSanitizedText = (xhr) => {
+      const raw = textDesc ? textDesc.get.call(xhr) : '';
+      if (!xhr.__cobaltModUrl || !INNERTUBE_RE.test(xhr.__cobaltModUrl)) return raw;
+      if (xhr.readyState !== 4 || !raw) return raw;
+      if (xhr.__cobaltModSanitized !== undefined) return xhr.__cobaltModSanitized;
+      try {
+        xhr.__cobaltModSanitized = JSON.stringify(sanitizeInnerTubeJson(JSON.parse(raw)));
+      } catch (_) {
+        xhr.__cobaltModSanitized = raw;
+      }
+      return xhr.__cobaltModSanitized;
+    };
+
+    if (textDesc && textDesc.configurable) {
+      Object.defineProperty(XMLHttpRequest.prototype, 'responseText', {
+        configurable: true,
+        get() {
+          return getSanitizedText(this);
+        },
+      });
+    }
+    if (respDesc && respDesc.configurable) {
+      Object.defineProperty(XMLHttpRequest.prototype, 'response', {
+        configurable: true,
+        get() {
+          if (
+            this.__cobaltModUrl &&
+            INNERTUBE_RE.test(this.__cobaltModUrl) &&
+            (!this.responseType || this.responseType === 'text')
+          ) {
+            return getSanitizedText(this);
+          }
+          return respDesc.get.call(this);
+        },
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3. Lightweight Toast UI
+  // ---------------------------------------------------------------------------
+  let toastEl = null;
+  let toastTimer = null;
+
+  function showToast(msg) {
+    if (!document.body) return;
+    if (!toastEl) {
+      toastEl = document.createElement('div');
+      toastEl.style.cssText =
+        'position:fixed;bottom:48px;right:48px;z-index:2147483646;' +
+        'background:rgba(18,18,18,0.92);color:#fff;font-family:Roboto,sans-serif;' +
+        'font-size:20px;padding:12px 20px;border-radius:8px;border:1px solid rgba(255,255,255,0.18);' +
+        'pointer-events:none;transition:opacity 0.2s ease;opacity:0;';
+      document.body.appendChild(toastEl);
+    }
+    toastEl.textContent = msg;
+    toastEl.style.opacity = '1';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      if (toastEl) toastEl.style.opacity = '0';
+    }, 2600);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 4. Seek-Safe SponsorBlock + Playback Speed + Optional Auto Frame Rate
+  // ---------------------------------------------------------------------------
+  const CATEGORY_LABELS = {
+    sponsor: 'Sponsor',
+    selfpromo: 'Self-Promotion',
+    intro: 'Intro',
+    outro: 'Outro',
+    interaction: 'Interaction',
+    preview: 'Preview',
+    filler: 'Filler',
+    music_offtopic: 'Non-Music',
+  };
+
+  let currentVideoId = null;
+  let currentSegments = [];
+  let recentSkips = new Map(); // UUID -> timestamp ms
+  let attachedVideo = null;
+  let lastAfrVideoId = null;
+
+  function extractVideoId() {
+    const hash = location.hash || '';
+    const match = hash.match(/[?&]v=([a-zA-Z0-9_-]{11})/) || location.search.match(/[?&]v=([a-zA-Z0-9_-]{11})/);
+    return match ? match[1] : null;
+  }
+
+  function getEnabledCategories() {
+    return Object.keys(settings.sbCategories).filter((k) => settings.sbCategories[k]);
+  }
+
+  window.__cobaltModReceiveSB = function (videoId, segments) {
+    if (videoId !== currentVideoId) return;
+    currentSegments = Array.isArray(segments) ? segments : [];
+  };
+
+  function requestSegmentsForCurrentVideo() {
+    const vid = extractVideoId();
+    if (vid === currentVideoId) return;
+    currentVideoId = vid;
+    currentSegments = [];
+    recentSkips.clear();
+
+    if (!vid) {
+      if (settings.autoFrameRate && lastAfrVideoId) {
+        lastAfrVideoId = null;
+        try {
+          bridge()?.setFrameRate(0);
+        } catch (_) {}
+      }
+      return;
+    }
+
+    if (!settings.sponsorblock) return;
+    const cats = getEnabledCategories();
+    if (!cats.length) return;
+
+    const b = bridge();
+    if (b && b.fetchSponsorBlock) {
+      b.fetchSponsorBlock(vid, JSON.stringify(cats));
+    }
+  }
+
+  function applyPlaybackSpeed(video) {
+    if (!video) return;
+    const target = Number(settings.playbackSpeed) || 1.0;
+    if (Math.abs(video.playbackRate - target) > 0.01) {
+      try {
+        video.playbackRate = target;
+      } catch (_) {}
+    }
+  }
+
+  function maybeApplyAutoFrameRate() {
+    if (!settings.autoFrameRate || !currentVideoId || currentVideoId === lastAfrVideoId) return;
+    const player = document.querySelector('.html5-video-player');
+    if (!player || typeof player.getStatsForNerds !== 'function') return;
+    try {
+      const stats = player.getStatsForNerds();
+      const m = stats?.resolution?.match(/(\d+)x(\d+)@([\d.]+)/);
+      if (m) {
+        const fps = parseFloat(m[3]);
+        if (fps > 0) {
+          lastAfrVideoId = currentVideoId;
+          bridge()?.setFrameRate(fps);
+        }
+      }
+    } catch (_) {}
+  }
+
+  function onVideoTimeUpdate() {
+    const video = attachedVideo;
+    if (!video || !settings.sponsorblock || !currentSegments.length) return;
+    // Never fight manual user seeks or paused playback
+    if (video.paused || video.seeking) return;
+
+    const now = video.currentTime;
+    const nowMs = Date.now();
+
+    for (let i = 0; i < currentSegments.length; i++) {
+      const seg = currentSegments[i];
+      if (!seg || !Array.isArray(seg.segment)) continue;
+      if (!settings.sbCategories[seg.category]) continue;
+
+      const start = seg.segment[0];
+      const end = seg.segment[1];
+      if (end - start < 0.5) continue;
+
+      if (now >= start && now < end - 0.35) {
+        const lastSkip = recentSkips.get(seg.UUID) || 0;
+        if (nowMs - lastSkip < 3000) continue; // Prevent skip loops if user seeks back
+        recentSkips.set(seg.UUID, nowMs);
+
+        const target =
+          Number.isFinite(video.duration) && video.duration - end < 0.5
+            ? Math.max(0, video.duration - 0.5)
+            : end;
+        video.currentTime = target;
+        if (settings.sbToasts) {
+          showToast('Skipped ' + (CATEGORY_LABELS[seg.category] || seg.category));
+        }
+        break;
+      }
+    }
+  }
+
+  function onVideoPlaying() {
+    requestSegmentsForCurrentVideo();
+    applyPlaybackSpeed(attachedVideo);
+    maybeApplyAutoFrameRate();
+  }
+
+  function ensureVideoAttached() {
+    const video = document.querySelector('video');
+    if (video && video !== attachedVideo) {
+      if (attachedVideo) {
+        attachedVideo.removeEventListener('timeupdate', onVideoTimeUpdate);
+        attachedVideo.removeEventListener('playing', onVideoPlaying);
+        attachedVideo.removeEventListener('loadedmetadata', onVideoPlaying);
+      }
+      attachedVideo = video;
+      attachedVideo.addEventListener('timeupdate', onVideoTimeUpdate);
+      attachedVideo.addEventListener('playing', onVideoPlaying);
+      attachedVideo.addEventListener('loadedmetadata', onVideoPlaying);
+    }
+  }
+
+  window.addEventListener('hashchange', () => {
+    requestSegmentsForCurrentVideo();
+    ensureVideoAttached();
+  });
+
+  // ---------------------------------------------------------------------------
+  // 5. Lightweight D-Pad Settings Overlay (Menu / Green / Long-press Back)
+  // ---------------------------------------------------------------------------
+  const SPEEDS = [1.0, 1.25, 1.5, 1.75, 2.0];
+  let menuOpen = false;
+  let menuEl = null;
+  let menuIdx = 0;
+
+  function getMenuItems() {
+    const items = [
+      {
+        label: 'AdBlock',
+        value: () => (settings.adblock ? 'ON' : 'OFF'),
+        action: () => {
+          settings.adblock = !settings.adblock;
+        },
+      },
+      {
+        label: 'SponsorBlock',
+        value: () => (settings.sponsorblock ? 'ON' : 'OFF'),
+        action: () => {
+          settings.sponsorblock = !settings.sponsorblock;
+          if (settings.sponsorblock) {
+            currentVideoId = null;
+            requestSegmentsForCurrentVideo();
+          }
+        },
+      },
+      {
+        label: 'SponsorBlock Toasts',
+        value: () => (settings.sbToasts ? 'ON' : 'OFF'),
+        action: () => {
+          settings.sbToasts = !settings.sbToasts;
+        },
+      },
+      {
+        label: 'Playback Speed',
+        value: () => settings.playbackSpeed + 'x',
+        action: () => {
+          const i = SPEEDS.indexOf(settings.playbackSpeed);
+          settings.playbackSpeed = SPEEDS[(i + 1) % SPEEDS.length];
+          applyPlaybackSpeed(attachedVideo);
+        },
+      },
+      {
+        label: 'Hide Shorts',
+        value: () => (settings.hideShorts ? 'ON' : 'OFF'),
+        action: () => {
+          settings.hideShorts = !settings.hideShorts;
+        },
+      },
+      {
+        label: 'Auto Frame Rate',
+        value: () => (settings.autoFrameRate ? 'ON' : 'OFF'),
+        action: () => {
+          settings.autoFrameRate = !settings.autoFrameRate;
+          if (!settings.autoFrameRate) {
+            try {
+              bridge()?.setFrameRate(0);
+            } catch (_) {}
+          }
+        },
+      },
+    ];
+
+    ['sponsor', 'selfpromo', 'intro', 'outro', 'interaction', 'filler'].forEach((cat) => {
+      items.push({
+        label: 'Skip ' + CATEGORY_LABELS[cat],
+        value: () => (settings.sbCategories[cat] ? 'ON' : 'OFF'),
+        action: () => {
+          settings.sbCategories[cat] = !settings.sbCategories[cat];
+          currentVideoId = null;
+          requestSegmentsForCurrentVideo();
+        },
+      });
+    });
+
+    return items;
+  }
+
+  function renderMenu() {
+    if (!menuEl) return;
+    const items = getMenuItems();
+    menuIdx = Math.max(0, Math.min(menuIdx, items.length - 1));
+    let appInfo = '';
+    try {
+      const info = JSON.parse(bridge()?.getAppInfoJson() || '{}');
+      if (info.version) appInfo = `v${info.version} (${info.abi || ''})`;
+    } catch (_) {}
+
+    menuEl.innerHTML =
+      `<div style="font-size:26px;font-weight:600;margin-bottom:6px;">Settings</div>` +
+      `<div style="font-size:14px;color:#aaa;margin-bottom:18px;">D-Pad Up/Down · OK to toggle · Back to close ${appInfo ? '· ' + appInfo : ''}</div>` +
+      items
+        .map((item, idx) => {
+          const focused = idx === menuIdx;
+          return (
+            `<div style="display:flex;justify-content:space-between;align-items:center;` +
+            `padding:10px 16px;margin:4px 0;border-radius:8px;font-size:20px;` +
+            `background:${focused ? '#ffffff' : 'rgba(255,255,255,0.06)'};` +
+            `color:${focused ? '#0f0f0f' : '#f1f1f1'};">` +
+            `<span>${item.label}</span><span style="font-weight:600;">${item.value()}</span></div>`
+          );
+        })
+        .join('');
+  }
+
+  function openMenu() {
+    if (menuOpen || !document.body) return;
+    menuOpen = true;
+    menuIdx = 0;
+    menuEl = document.createElement('div');
+    menuEl.style.cssText =
+      'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:2147483647;' +
+      'width:520px;max-height:82vh;overflow-y:auto;padding:24px 28px;border-radius:14px;' +
+      'background:rgba(15,15,15,0.96);color:#fff;font-family:Roboto,sans-serif;' +
+      'box-shadow:0 20px 60px rgba(0,0,0,0.75);border:1px solid rgba(255,255,255,0.16);';
+    document.body.appendChild(menuEl);
+    renderMenu();
+  }
+
+  function closeMenu() {
+    menuOpen = false;
+    if (menuEl) {
+      menuEl.remove();
+      menuEl = null;
+    }
+  }
+
+  let backDownTimer = null;
+  let backLongPressed = false;
+
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      const code = e.keyCode;
+      if (menuOpen) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const items = getMenuItems();
+        if (code === 38) {
+          menuIdx = (menuIdx - 1 + items.length) % items.length;
+          renderMenu();
+        } else if (code === 40) {
+          menuIdx = (menuIdx + 1) % items.length;
+          renderMenu();
+        } else if (code === 13 || code === 23) {
+          items[menuIdx].action();
+          saveSettings();
+          renderMenu();
+        } else if (code === 27 || code === 8 || code === 461 || code === 4) {
+          closeMenu();
+        }
+        return;
+      }
+
+      // Open settings via Green button (404) or Menu key (82)
+      if (code === 404 || code === 82) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        openMenu();
+        return;
+      }
+
+      // Long-press Back (~700ms) opens settings
+      if ((code === 27 || code === 8 || code === 461 || code === 4) && !e.repeat && !backDownTimer) {
+        backLongPressed = false;
+        backDownTimer = setTimeout(() => {
+          backLongPressed = true;
+          backDownTimer = null;
+          openMenu();
+        }, 700);
+      }
+    },
+    true
+  );
+
+  window.addEventListener(
+    'keyup',
+    (e) => {
+      const code = e.keyCode;
+      if (code === 27 || code === 8 || code === 461 || code === 4) {
+        if (backDownTimer) {
+          clearTimeout(backDownTimer);
+          backDownTimer = null;
+        }
+        if (backLongPressed) {
+          backLongPressed = false;
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+      }
+    },
+    true
+  );
+
+  // Periodic lightweight attach check (only finds <video> element once per SPA view)
+  function boot() {
+    ensureVideoAttached();
+    requestSegmentsForCurrentVideo();
+    setInterval(ensureVideoAttached, 2000);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot, { once: true });
+  } else {
+    boot();
+  }
+})();

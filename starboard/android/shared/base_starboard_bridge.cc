@@ -491,13 +491,6 @@ void StarboardBridge::HideSplashScreen(JNIEnv* env) const {
   Java_BaseStarboardBridge_hideSplashScreen(env, j_starboard_bridge_);
 }
 
-// TizenTube Cobalt APIs
-bool StarboardBridge::InstallAppFromURL(JNIEnv* env, const char* url) const {
-  SB_CHECK(env);
-  return Java_BaseStarboardBridge_installAppFromURL(
-      env, j_starboard_bridge_, ConvertUTF8ToJavaString(env, url));
-}
-
 void StarboardBridge::OnPrimaryMainFrameNavigationStarted(JNIEnv* env) const {
   SB_DCHECK(env);
   Java_BaseStarboardBridge_onPrimaryMainFrameNavigationStarted(
@@ -508,49 +501,6 @@ void StarboardBridge::SetStartupMilestone(jint milestone) const {
   JNIEnv* env = AttachCurrentThread();
   Java_BaseStarboardBridge_setStartupMilestone(env, j_starboard_bridge_,
                                                milestone);
-}
-
-std::string StarboardBridge::GetVersion(JNIEnv* env) const {
-  SB_CHECK(env);
-  return ConvertJavaStringToUTF8(
-      env, Java_BaseStarboardBridge_getVersion(env, j_starboard_bridge_));
-}
-
-std::string StarboardBridge::GetArchitecture(JNIEnv* env) const {
-  SB_CHECK(env);
-  return ConvertJavaStringToUTF8(
-      env, Java_BaseStarboardBridge_getArchitecture(env, j_starboard_bridge_));
-}
-
-std::string StarboardBridge::GetBrandAndModel(JNIEnv* env) const {
-  SB_CHECK(env);
-  return ConvertJavaStringToUTF8(
-      env, Java_BaseStarboardBridge_getBrandAndModel(env, j_starboard_bridge_));
-}
-
-void StarboardBridge::SetFrameRate(JNIEnv* env, float frame_rate) const {
-  SB_CHECK(env);
-  Java_BaseStarboardBridge_setFrameRate(env, j_starboard_bridge_, frame_rate);
-}
-
-void StarboardBridge::EnterPIP(JNIEnv* env) const {
-  SB_CHECK(env);
-  Java_BaseStarboardBridge_enterPIP(env, j_starboard_bridge_);
-}
-
-bool StarboardBridge::HasSystemFeature(JNIEnv* env, const char* feature_name) const {
-  SB_CHECK(env);
-  return Java_BaseStarboardBridge_hasSystemFeature(
-      env, j_starboard_bridge_, ConvertUTF8ToJavaString(env, feature_name));
-}
-
-void StarboardBridge::ShowAlertDialog(JNIEnv* env,
-                                       const char* title,
-                                       const char* message) const {
-  SB_CHECK(env);
-  Java_BaseStarboardBridge_showAlertDialog(
-      env, j_starboard_bridge_, ConvertUTF8ToJavaString(env, title),
-      ConvertUTF8ToJavaString(env, message));
 }
 
 void StarboardBridge::SetStartupDiagnosisInfo(const char* key,

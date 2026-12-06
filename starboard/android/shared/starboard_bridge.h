@@ -123,16 +123,6 @@ class StarboardBridge {
   void HideSplashScreen(JNIEnv* env) const;
   void OnPrimaryMainFrameNavigationStarted(JNIEnv* env) const;
 
-  // TizenTube Cobalt APIs
-  bool InstallAppFromURL(JNIEnv* env, const char* url) const;
-  std::string GetVersion(JNIEnv* env) const;
-  std::string GetArchitecture(JNIEnv* env) const;
-  std::string GetBrandAndModel(JNIEnv* env) const;
-  void SetFrameRate(JNIEnv* env, float frame_rate) const;
-  void EnterPIP(JNIEnv* env) const;
-  bool HasSystemFeature(JNIEnv* env, const char* feature_name) const;
-  void ShowAlertDialog(JNIEnv* env, const char* title, const char* message) const;
-
   void SetStartupMilestone(jint milestone) const;
   void SetStartupDiagnosisInfo(const char* key, const char* value) const;
 

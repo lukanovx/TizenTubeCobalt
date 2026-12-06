@@ -241,9 +241,6 @@ static jint JNI_CobaltContentBrowserClient_GetFreezeOnBackgroundDelayMs(
 #endif  // BUILDFLAG(IS_ANDROID)
 
 std::string GetCobaltUserAgent() {
-  if (!CobaltContentBrowserClient::GetUserAgentOverride().empty()) {
-    return CobaltContentBrowserClient::GetUserAgentOverride();
-  }
   const UserAgentPlatformInfo platform_info;
   static const std::string user_agent_str = platform_info.ToString();
   return user_agent_str;
@@ -1079,17 +1076,5 @@ void CobaltContentBrowserClient::SetUserAgentCrashAnnotation() {
 #endif  // BUILDFLAG(IS_STARBOARD)
 }
 #endif  // !BUILDFLAG(IS_ANDROIDTV)
-
-std::string CobaltContentBrowserClient::GetUserAgentOverride() {
-  const auto& settings = GlobalFeatures::GetInstance()->GetSettings();
-  const auto it = settings.find("user_agent_override");
-  if (it != settings.end()) {
-    if (const auto* ua_override = std::get_if<std::string>(&it->second);
-        ua_override != nullptr && !ua_override->empty()) {
-      return *ua_override;
-    }
-  }
-  return std::string();
-}
 
 }  // namespace cobalt

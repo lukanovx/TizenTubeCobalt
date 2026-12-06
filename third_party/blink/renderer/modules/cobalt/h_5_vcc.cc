@@ -25,7 +25,6 @@
 #include "third_party/blink/renderer/modules/cobalt/h5vcc_settings/h_5_vcc_settings.h"
 #include "third_party/blink/renderer/modules/cobalt/h5vcc_storage/h_5_vcc_storage.h"
 #include "third_party/blink/renderer/modules/cobalt/h5vcc_system/h_5_vcc_system.h"
-#include "third_party/blink/renderer/modules/cobalt/h5vcc_tizen_tube/h_5_vcc_tizen_tube.h"
 #include "third_party/blink/renderer/modules/cobalt/h5vcc_updater/h_5_vcc_updater.h"
 
 namespace blink {
@@ -54,7 +53,6 @@ H5vcc::H5vcc(LocalDOMWindow& window)
       runtime_(MakeGarbageCollected<H5vccRuntime>(window)),
       storage_(MakeGarbageCollected<H5vccStorage>(window)),
       settings_(MakeGarbageCollected<H5vccSettings>(window)),
-      tizentube_(MakeGarbageCollected<H5vccTizenTube>(window)),
       updater_(MakeGarbageCollected<H5vccUpdater>(window)),
       native_stability_(MakeGarbageCollected<H5vccNativeStability>(window)) {}
 
@@ -68,7 +66,6 @@ void H5vcc::Trace(Visitor* visitor) const {
   visitor->Trace(runtime_);
   visitor->Trace(storage_);
   visitor->Trace(settings_);
-  visitor->Trace(tizentube_);
   visitor->Trace(updater_);
   visitor->Trace(native_stability_);
   Supplement<LocalDOMWindow>::Trace(visitor);

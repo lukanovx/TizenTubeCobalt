@@ -34,7 +34,6 @@ class H5vccSystem;
 class H5vccRuntime;
 class H5vccStorage;
 class H5vccSettings;
-class H5vccTizenTube;
 class H5vccUpdater;
 class H5vccNativeStability;
 class ScriptState;
@@ -71,8 +70,6 @@ class MODULES_EXPORT H5vcc final : public ScriptWrappable,
 
   H5vccNativeStability* nativeStability() { return native_stability_; }
 
-  H5vccTizenTube* tizentube() { return tizentube_; }
-
   void Trace(Visitor*) const override;
 
  private:
@@ -85,7 +82,6 @@ class MODULES_EXPORT H5vcc final : public ScriptWrappable,
   Member<H5vccRuntime> runtime_;
   Member<H5vccStorage> storage_;
   Member<H5vccSettings> settings_;
-  Member<H5vccTizenTube> tizentube_;
   Member<H5vccUpdater> updater_;
   Member<H5vccNativeStability> native_stability_;
 };

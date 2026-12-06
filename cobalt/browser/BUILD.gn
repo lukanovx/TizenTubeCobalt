@@ -92,8 +92,6 @@ source_set("browser") {
     "//cobalt/browser/h5vcc_storage/public/mojom",
     "//cobalt/browser/h5vcc_system",
     "//cobalt/browser/h5vcc_system/public/mojom",
-    "//cobalt/browser/h5vcc_tizentube",
-    "//cobalt/browser/h5vcc_tizentube/public/mojom",
     "//cobalt/browser/h5vcc_updater",
     "//cobalt/browser/h5vcc_updater/public/mojom",
     "//cobalt/browser/mojom",

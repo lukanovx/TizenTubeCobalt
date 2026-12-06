@@ -40,6 +40,7 @@ import dev.cobalt.browser.CobaltContentBrowserClient;
 import dev.cobalt.coat.javabridge.CobaltJavaScriptAndroidObject;
 import dev.cobalt.coat.javabridge.CobaltJavaScriptInterface;
 import dev.cobalt.coat.javabridge.HTMLMediaElementExtension;
+import dev.cobalt.mod.ModBridge;
 import dev.cobalt.dial.DIALServer;
 import dev.cobalt.dial.DiscoveryServer;
 import dev.cobalt.media.AudioOutputManager;
@@ -555,6 +556,7 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
     // 1. Gather all Java objects that need to be exposed to JavaScript.
     // TODO(b/379701165): consider to refine the way to add JavaScript interfaces.
     mJavaScriptAndroidObjectList.add(new HTMLMediaElementExtension(this));
+    mJavaScriptAndroidObjectList.add(new ModBridge(this));
 
     // 2. Use JavascriptInjector to inject Java objects into the WebContents.
     //    This makes the annotated methods in these objects accessible from JavaScript.
@@ -1102,9 +1104,15 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
           @Override
           public void run() {
             Surface videoSurface = VideoSurfaceView.getCurrentSurface();
-            if (Build.VERSION.SDK_INT == 30) videoSurface.setFrameRate(frameRate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
-            else if (Build.VERSION.SDK_INT >= 31)
-              videoSurface.setFrameRate(frameRate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, strategy);
+            if (videoSurface == null) {
+              return;
+            }
+            if (Build.VERSION.SDK_INT == 30) {
+              videoSurface.setFrameRate(frameRate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+            } else if (Build.VERSION.SDK_INT >= 31) {
+              videoSurface.setFrameRate(
+                  frameRate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, strategy);
+            }
           }
         };
 
