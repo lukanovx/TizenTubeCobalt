@@ -37,8 +37,14 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Pattern;
 import org.chromium.base.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -55,6 +61,18 @@ public class ModBridge implements CobaltJavaScriptAndroidObject {
   private static final int CONNECT_TIMEOUT_MS = 4000;
   private static final int READ_TIMEOUT_MS = 5000;
   private static final int CACHE_MAX_ENTRIES = 128;
+  private static final Pattern VIDEO_ID_PATTERN = Pattern.compile("^[a-zA-Z0-9_-]{11}$");
+  private static final Set<String> ALLOWED_CATEGORIES =
+      Set.of(
+          "sponsor",
+          "selfpromo",
+          "intro",
+          "outro",
+          "interaction",
+          "preview",
+          "filler",
+          "music_offtopic",
+          "poi_highlight");
 
   private final CobaltActivity mActivity;
   private final Context mAppContext;
@@ -122,10 +140,15 @@ public class ModBridge implements CobaltJavaScriptAndroidObject {
    */
   @CobaltJavaScriptInterface
   public void fetchSponsorBlock(String videoId, String categoriesJson) {
-    if (videoId == null || videoId.isEmpty()) {
+    if (videoId == null || !VIDEO_ID_PATTERN.matcher(videoId).matches()) {
       return;
     }
-    String cached = mSponsorCache.get(videoId);
+    String normalizedCategories = normalizeCategoriesJson(categoriesJson);
+    if (normalizedCategories == null) {
+      return;
+    }
+    String cacheKey = videoId + "|" + normalizedCategories;
+    String cached = mSponsorCache.get(cacheKey);
     if (cached != null) {
       deliverSponsorSegments(videoId, cached);
       return;
@@ -137,12 +160,7 @@ public class ModBridge implements CobaltJavaScriptAndroidObject {
           HttpURLConnection conn = null;
           try {
             String hashPrefix = sha256Prefix4(videoId);
-            String encodedCats =
-                URLEncoder.encode(
-                    categoriesJson != null && !categoriesJson.isEmpty()
-                        ? categoriesJson
-                        : "[\"sponsor\"]",
-                    "UTF-8");
+            String encodedCats = URLEncoder.encode(normalizedCategories, "UTF-8");
             URL url = new URL(SPONSORBLOCK_API + hashPrefix + "?categories=" + encodedCats);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("GET");
@@ -173,7 +191,7 @@ public class ModBridge implements CobaltJavaScriptAndroidObject {
                 }
               }
             }
-            mSponsorCache.put(videoId, segmentsJson);
+            mSponsorCache.put(cacheKey, segmentsJson);
           } catch (Exception e) {
             Log.w(TAG, "ModBridge: SponsorBlock fetch failed for " + videoId + ": " + e);
           } finally {
@@ -183,6 +201,28 @@ public class ModBridge implements CobaltJavaScriptAndroidObject {
           }
           deliverSponsorSegments(videoId, segmentsJson);
         });
+  }
+
+  private static String normalizeCategoriesJson(String categoriesJson) {
+    Set<String> valid = new HashSet<>();
+    if (categoriesJson != null && !categoriesJson.isEmpty()) {
+      try {
+        JSONArray arr = new JSONArray(categoriesJson);
+        for (int i = 0; i < arr.length(); i++) {
+          String cat = arr.optString(i, "");
+          if (ALLOWED_CATEGORIES.contains(cat)) {
+            valid.add(cat);
+          }
+        }
+      } catch (Exception ignored) {
+      }
+    }
+    if (valid.isEmpty()) {
+      return null;
+    }
+    List<String> sorted = new ArrayList<>(valid);
+    Collections.sort(sorted);
+    return new JSONArray(sorted).toString();
   }
 
   @CobaltJavaScriptInterface

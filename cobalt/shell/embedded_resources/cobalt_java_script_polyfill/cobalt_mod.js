@@ -195,6 +195,7 @@
     XMLHttpRequest.prototype.open = function (method, url) {
       this.__cobaltModUrl = typeof url === 'string' ? url : '';
       this.__cobaltModSanitized = undefined;
+      this.__cobaltModSanitizedJson = undefined;
       return origOpen.apply(this, arguments);
     };
 
@@ -223,12 +224,19 @@
       Object.defineProperty(XMLHttpRequest.prototype, 'response', {
         configurable: true,
         get() {
-          if (
-            this.__cobaltModUrl &&
-            INNERTUBE_RE.test(this.__cobaltModUrl) &&
-            (!this.responseType || this.responseType === 'text')
-          ) {
-            return getSanitizedText(this);
+          if (this.__cobaltModUrl && INNERTUBE_RE.test(this.__cobaltModUrl)) {
+            if (!this.responseType || this.responseType === 'text') {
+              return getSanitizedText(this);
+            }
+            if (this.responseType === 'json' && this.readyState === 4) {
+              if (this.__cobaltModSanitizedJson !== undefined) {
+                return this.__cobaltModSanitizedJson;
+              }
+              const rawObj = respDesc.get.call(this);
+              this.__cobaltModSanitizedJson =
+                rawObj && typeof rawObj === 'object' ? sanitizeInnerTubeJson(rawObj) : rawObj;
+              return this.__cobaltModSanitizedJson;
+            }
           }
           return respDesc.get.call(this);
         },

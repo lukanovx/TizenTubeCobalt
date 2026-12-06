@@ -567,15 +567,15 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
       Log.d(
           TAG,
           "Add JavaScriptAndroidObject:" + javascriptAndroidObject.getJavaScriptInterfaceName());
+      List<String> originAllowlist =
+          (javascriptAndroidObject instanceof ModBridge)
+              ? List.of("https://www.youtube.com", "https://youtube.com", "https://m.youtube.com")
+              : List.of("*");
       javascriptInjector.addPossiblyUnsafeInterface(
           javascriptAndroidObject,
           javascriptAndroidObject.getJavaScriptInterfaceName(),
           CobaltJavaScriptInterface.class,
-          // An empty allowlist matches no origin at all, which silently disables every
-          // injected Java object. "*" restores the pre-M138 behaviour of allowing all
-          // origins.
-          // TODO(b/543808733): consider a stricter allowlist than "*".
-          /* originAllowlist= */ List.of("*"));
+          originAllowlist);
     }
   }
 
