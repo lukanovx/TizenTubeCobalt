@@ -86,11 +86,6 @@
 #endif
 
 #if BUILDFLAG(IS_ANDROID)
-#include "base/base_paths_android.h"
-#include "base/files/file_path.h"
-#include "base/files/file_util.h"
-#include "base/path_service.h"
-#include "base/threading/thread_restrictions.h"
 #if BUILDFLAG(USE_STARBOARD_MEDIA)
 #include "starboard/android/shared/audio_permission_requester.h"
 #endif  // BUILDFLAG(USE_STARBOARD_MEDIA)
@@ -726,35 +721,10 @@ void Shell::RegisterInjectedJavaScript() {
   GeneratedResourceMap resource_map;
   CobaltJavaScriptPolyfill::GenerateMap(resource_map);
 
-#if BUILDFLAG(IS_ANDROID)
-  std::string mod_override_js;
-  bool has_mod_override = false;
-  {
-    base::ScopedAllowBlocking allow_blocking;
-    base::FilePath app_data_dir;
-    if (base::PathService::Get(base::DIR_ANDROID_APP_DATA, &app_data_dir)) {
-      base::FilePath override_path =
-          app_data_dir.Append("files").Append("mod.js");
-      if (base::PathExists(override_path) &&
-          base::ReadFileToString(override_path, &mod_override_js) &&
-          !mod_override_js.empty()) {
-        has_mod_override = true;
-        LOG(INFO) << "Loaded runtime mod.js override from "
-                  << override_path.value();
-      }
-    }
-  }
-#endif  // BUILDFLAG(IS_ANDROID)
-
   for (const auto& [file_name, file_contents] : resource_map) {
     LOG(INFO) << "JS injection for filename: " << file_name;
     std::string js(reinterpret_cast<const char*>(file_contents.data),
                    file_contents.size);
-#if BUILDFLAG(IS_ANDROID)
-    if (has_mod_override && file_name == "cobalt_mod.js") {
-      js = mod_override_js;
-    }
-#endif  // BUILDFLAG(IS_ANDROID)
 
     // Inject a script at document start for all origins
     const std::u16string script(base::UTF8ToUTF16(js));

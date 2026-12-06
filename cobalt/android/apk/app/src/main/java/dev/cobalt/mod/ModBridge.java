@@ -25,11 +25,11 @@ import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.util.LruCache;
 import android.util.Rational;
-import android.view.Display;
 import android.view.Surface;
 import dev.cobalt.coat.CobaltActivity;
 import dev.cobalt.coat.javabridge.CobaltJavaScriptAndroidObject;
 import dev.cobalt.coat.javabridge.CobaltJavaScriptInterface;
+import dev.cobalt.util.Log;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
@@ -41,11 +41,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.regex.Pattern;
-import org.chromium.base.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -86,11 +87,17 @@ public class ModBridge implements CobaltJavaScriptAndroidObject {
             t.setDaemon(true);
             return t;
           });
+  private volatile boolean mDestroyed;
 
   public ModBridge(CobaltActivity activity) {
     mActivity = activity;
     mAppContext = activity.getApplicationContext();
     mPrefs = mAppContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+  }
+
+  public void destroy() {
+    mDestroyed = true;
+    mExecutor.shutdownNow();
   }
 
   @Override
@@ -140,7 +147,7 @@ public class ModBridge implements CobaltJavaScriptAndroidObject {
    */
   @CobaltJavaScriptInterface
   public void fetchSponsorBlock(String videoId, String categoriesJson) {
-    if (videoId == null || !VIDEO_ID_PATTERN.matcher(videoId).matches()) {
+    if (mDestroyed || videoId == null || !VIDEO_ID_PATTERN.matcher(videoId).matches()) {
       return;
     }
     String normalizedCategories = normalizeCategoriesJson(categoriesJson);
@@ -154,53 +161,64 @@ public class ModBridge implements CobaltJavaScriptAndroidObject {
       return;
     }
 
-    mExecutor.execute(
-        () -> {
-          String segmentsJson = "[]";
-          HttpURLConnection conn = null;
-          try {
-            String hashPrefix = sha256Prefix4(videoId);
-            String encodedCats = URLEncoder.encode(normalizedCategories, "UTF-8");
-            URL url = new URL(SPONSORBLOCK_API + hashPrefix + "?categories=" + encodedCats);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-            conn.setReadTimeout(READ_TIMEOUT_MS);
-            conn.setRequestProperty("Accept", "application/json");
+    try {
+      mExecutor.execute(
+          () -> {
+            if (mDestroyed) {
+              return;
+            }
+            String segmentsJson = "[]";
+            HttpURLConnection conn = null;
+            try {
+              String hashPrefix = sha256Prefix4(videoId);
+              String encodedCats = URLEncoder.encode(normalizedCategories, "UTF-8");
+              URL url = new URL(SPONSORBLOCK_API + hashPrefix + "?categories=" + encodedCats);
+              conn = (HttpURLConnection) url.openConnection();
+              conn.setRequestMethod("GET");
+              conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+              conn.setReadTimeout(READ_TIMEOUT_MS);
+              conn.setRequestProperty("Accept", "application/json");
 
-            int code = conn.getResponseCode();
-            if (code == HttpURLConnection.HTTP_OK) {
-              StringBuilder sb = new StringBuilder();
-              try (BufferedReader reader =
-                  new BufferedReader(
-                      new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                  sb.append(line);
-                }
-              }
-              JSONArray results = new JSONArray(sb.toString());
-              for (int i = 0; i < results.length(); i++) {
-                JSONObject entry = results.optJSONObject(i);
-                if (entry != null && videoId.equals(entry.optString("videoID"))) {
-                  JSONArray segs = entry.optJSONArray("segments");
-                  if (segs != null) {
-                    segmentsJson = segs.toString();
+              int code = conn.getResponseCode();
+              if (code == HttpURLConnection.HTTP_OK) {
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader reader =
+                    new BufferedReader(
+                        new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                  String line;
+                  while ((line = reader.readLine()) != null) {
+                    sb.append(line);
                   }
-                  break;
                 }
+                JSONArray results = new JSONArray(sb.toString());
+                for (int i = 0; i < results.length(); i++) {
+                  JSONObject entry = results.optJSONObject(i);
+                  if (entry != null && videoId.equals(entry.optString("videoID"))) {
+                    JSONArray segs = entry.optJSONArray("segments");
+                    if (segs != null) {
+                      segmentsJson = segs.toString();
+                    }
+                    break;
+                  }
+                }
+                mSponsorCache.put(cacheKey, segmentsJson);
+              } else if (code == HttpURLConnection.HTTP_NOT_FOUND) {
+                mSponsorCache.put(cacheKey, segmentsJson);
+              } else {
+                Log.w(TAG, "ModBridge: SponsorBlock HTTP %d for %s (not caching)", code, videoId);
+              }
+            } catch (Exception e) {
+              Log.w(TAG, "ModBridge: SponsorBlock fetch failed for %s: %s", videoId, e);
+            } finally {
+              if (conn != null) {
+                conn.disconnect();
               }
             }
-            mSponsorCache.put(cacheKey, segmentsJson);
-          } catch (Exception e) {
-            Log.w(TAG, "ModBridge: SponsorBlock fetch failed for " + videoId + ": " + e);
-          } finally {
-            if (conn != null) {
-              conn.disconnect();
-            }
-          }
-          deliverSponsorSegments(videoId, segmentsJson);
-        });
+            deliverSponsorSegments(videoId, segmentsJson);
+          });
+    } catch (RejectedExecutionException ignored) {
+      // Executor was shut down concurrently by destroy().
+    }
   }
 
   private static String normalizeCategoriesJson(String categoriesJson) {
@@ -227,7 +245,10 @@ public class ModBridge implements CobaltJavaScriptAndroidObject {
 
   @CobaltJavaScriptInterface
   public void setFrameRate(float frameRate) {
-    if (Build.VERSION.SDK_INT < 30) {
+    if (mDestroyed || Build.VERSION.SDK_INT < 30) {
+      return;
+    }
+    if (!Float.isFinite(frameRate) || frameRate < 0f) {
       return;
     }
     int strategy = 0;
@@ -247,29 +268,25 @@ public class ModBridge implements CobaltJavaScriptAndroidObject {
       } else {
         strategy = Surface.CHANGE_FRAME_RATE_ALWAYS;
       }
-      Display display = mActivity.getDisplay();
-      if (display != null && frameRate > 0f) {
-        float[] altRates = display.getMode().getAlternativeRefreshRates();
-        for (float rate : altRates) {
-          if (Math.abs(rate - frameRate) < 0.1f || isMultiple(rate, frameRate, 0.1f)) {
-            break;
-          }
-        }
-      }
     }
     mActivity.setFrameRate(frameRate, strategy);
   }
 
   @CobaltJavaScriptInterface
   public void enterPip() {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+    if (mDestroyed || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
       return;
     }
-    if (!mAppContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+    if (!mAppContext
+        .getPackageManager()
+        .hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
       return;
     }
     mActivity.runOnUiThread(
         () -> {
+          if (mDestroyed) {
+            return;
+          }
           try {
             PictureInPictureParams params =
                 new PictureInPictureParams.Builder()
@@ -277,12 +294,15 @@ public class ModBridge implements CobaltJavaScriptAndroidObject {
                     .build();
             mActivity.enterPictureInPictureMode(params);
           } catch (Exception e) {
-            Log.w(TAG, "ModBridge: enterPip failed: " + e);
+            Log.w(TAG, "ModBridge: enterPip failed: %s", e);
           }
         });
   }
 
   private void deliverSponsorSegments(String videoId, String segmentsJson) {
+    if (mDestroyed) {
+      return;
+    }
     String js =
         "if (window.__cobaltModReceiveSB) { window.__cobaltModReceiveSB("
             + JSONObject.quote(videoId)
@@ -295,15 +315,6 @@ public class ModBridge implements CobaltJavaScriptAndroidObject {
   private static String sha256Prefix4(String input) throws Exception {
     MessageDigest md = MessageDigest.getInstance("SHA-256");
     byte[] digest = md.digest(input.getBytes(StandardCharsets.UTF_8));
-    return String.format("%02x%02x", digest[0] & 0xff, digest[1] & 0xff);
-  }
-
-  private static boolean isMultiple(float refreshRate, float fps, float tolerance) {
-    if (fps <= 0f) {
-      return false;
-    }
-    float ratio = refreshRate / fps;
-    float nearestInt = Math.round(ratio);
-    return Math.abs(ratio - nearestInt) < (tolerance / fps);
+    return String.format(Locale.US, "%02x%02x", digest[0] & 0xff, digest[1] & 0xff);
   }
 }

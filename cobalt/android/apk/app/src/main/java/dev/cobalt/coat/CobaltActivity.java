@@ -571,11 +571,19 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
           (javascriptAndroidObject instanceof ModBridge)
               ? List.of("https://www.youtube.com", "https://youtube.com", "https://m.youtube.com")
               : List.of("*");
-      javascriptInjector.addPossiblyUnsafeInterface(
-          javascriptAndroidObject,
-          javascriptAndroidObject.getJavaScriptInterfaceName(),
-          CobaltJavaScriptInterface.class,
-          originAllowlist);
+      List<String> badOrigins =
+          javascriptInjector.addPossiblyUnsafeInterface(
+              javascriptAndroidObject,
+              javascriptAndroidObject.getJavaScriptInterfaceName(),
+              CobaltJavaScriptInterface.class,
+              originAllowlist);
+      if (badOrigins != null && !badOrigins.isEmpty()) {
+        Log.w(
+            TAG,
+            "Invalid origin allowlist entries for %s: %s",
+            javascriptAndroidObject.getJavaScriptInterfaceName(),
+            badOrigins);
+      }
     }
   }
 
@@ -727,6 +735,12 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
       unregisterDisplayListener();
     }
     cancelPendingFreeze();
+    for (CobaltJavaScriptAndroidObject obj : mJavaScriptAndroidObjectList) {
+      if (obj instanceof ModBridge) {
+        ((ModBridge) obj).destroy();
+      }
+    }
+    mJavaScriptAndroidObjectList.clear();
     if (mShellManager != null) {
       mShellManager.destroy();
     }
@@ -1095,9 +1109,14 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
   }
 
   public void setFrameRate(float frameRate, int strategy) {
-    if (Build.VERSION.SDK_INT < 30) {
+    if (Build.VERSION.SDK_INT < 30 || !Float.isFinite(frameRate) || frameRate < 0f) {
       return;
     }
+
+    int compatibility =
+        frameRate == 0f
+            ? Surface.FRAME_RATE_COMPATIBILITY_DEFAULT
+            : Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE;
 
     Runnable runnable =
         new Runnable() {
@@ -1107,11 +1126,14 @@ public abstract class CobaltActivity extends BaseCobaltActivity {
             if (videoSurface == null) {
               return;
             }
-            if (Build.VERSION.SDK_INT == 30) {
-              videoSurface.setFrameRate(frameRate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
-            } else if (Build.VERSION.SDK_INT >= 31) {
-              videoSurface.setFrameRate(
-                  frameRate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, strategy);
+            try {
+              if (Build.VERSION.SDK_INT == 30) {
+                videoSurface.setFrameRate(frameRate, compatibility);
+              } else if (Build.VERSION.SDK_INT >= 31) {
+                videoSurface.setFrameRate(frameRate, compatibility, strategy);
+              }
+            } catch (IllegalArgumentException | IllegalStateException e) {
+              Log.w(TAG, "Failed to set surface frame rate to %f: %s", frameRate, e);
             }
           }
         };

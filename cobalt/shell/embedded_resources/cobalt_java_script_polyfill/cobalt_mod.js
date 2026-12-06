@@ -81,6 +81,13 @@
   // ---------------------------------------------------------------------------
   const INNERTUBE_RE = /\/youtubei\/v1\/(player|next|browse|search|reel\/)/i;
 
+  function toUrlString(input) {
+    if (typeof input === 'string') return input;
+    if (input instanceof URL) return input.href;
+    if (input && typeof input.url === 'string') return input.url;
+    return input != null ? String(input) : '';
+  }
+
   function sanitizeShelves(contents) {
     if (!Array.isArray(contents)) return contents;
     const out = [];
@@ -155,8 +162,8 @@
   // Patch fetch() strictly for InnerTube JSON endpoints
   if (typeof window.fetch === 'function') {
     const origFetch = window.fetch;
-    window.fetch = function (input, init) {
-      const url = typeof input === 'string' ? input : input?.url || '';
+    window.fetch = function (input) {
+      const url = toUrlString(input);
       if (!INNERTUBE_RE.test(url)) {
         return origFetch.apply(this, arguments);
       }
@@ -172,11 +179,16 @@
               const sanitized = JSON.stringify(sanitizeInnerTubeJson(JSON.parse(text)));
               const headers = new Headers(resp.headers);
               headers.delete('content-length');
-              return new Response(sanitized, {
+              headers.delete('content-encoding');
+              const outResp = new Response(sanitized, {
                 status: resp.status,
                 statusText: resp.statusText,
                 headers,
               });
+              try {
+                Object.defineProperty(outResp, 'url', { value: resp.url });
+              } catch (_) {}
+              return outResp;
             } catch (_) {
               return resp;
             }
@@ -193,7 +205,7 @@
     const respDesc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'response');
 
     XMLHttpRequest.prototype.open = function (method, url) {
-      this.__cobaltModUrl = typeof url === 'string' ? url : '';
+      this.__cobaltModUrl = toUrlString(url);
       this.__cobaltModSanitized = undefined;
       this.__cobaltModSanitizedJson = undefined;
       return origOpen.apply(this, arguments);
@@ -252,7 +264,7 @@
 
   function showToast(msg) {
     if (!document.body) return;
-    if (!toastEl) {
+    if (!toastEl || !toastEl.isConnected) {
       toastEl = document.createElement('div');
       toastEl.style.cssText =
         'position:fixed;bottom:48px;right:48px;z-index:2147483646;' +
@@ -290,8 +302,18 @@
   let lastAfrVideoId = null;
 
   function extractVideoId() {
+    try {
+      const player = document.querySelector('.html5-video-player');
+      const playerVid = player?.getVideoData?.()?.video_id;
+      if (typeof playerVid === 'string' && /^[a-zA-Z0-9_-]{11}$/.test(playerVid)) {
+        return playerVid;
+      }
+    } catch (_) {}
     const hash = location.hash || '';
-    const match = hash.match(/[?&]v=([a-zA-Z0-9_-]{11})/) || location.search.match(/[?&]v=([a-zA-Z0-9_-]{11})/);
+    const match =
+      hash.match(/[?&]v=([a-zA-Z0-9_-]{11})/) ||
+      hash.match(/\/shorts\/([a-zA-Z0-9_-]{11})/) ||
+      location.search.match(/[?&]v=([a-zA-Z0-9_-]{11})/);
     return match ? match[1] : null;
   }
 
@@ -370,6 +392,7 @@
     for (let i = 0; i < currentSegments.length; i++) {
       const seg = currentSegments[i];
       if (!seg || !Array.isArray(seg.segment)) continue;
+      if (seg.actionType && seg.actionType !== 'skip') continue;
       if (!settings.sbCategories[seg.category]) continue;
 
       const start = seg.segment[0];
@@ -400,14 +423,21 @@
     maybeApplyAutoFrameRate();
   }
 
+  function detachVideo() {
+    if (!attachedVideo) return;
+    attachedVideo.removeEventListener('timeupdate', onVideoTimeUpdate);
+    attachedVideo.removeEventListener('playing', onVideoPlaying);
+    attachedVideo.removeEventListener('loadedmetadata', onVideoPlaying);
+    attachedVideo = null;
+  }
+
   function ensureVideoAttached() {
+    if (attachedVideo && !attachedVideo.isConnected) {
+      detachVideo();
+    }
     const video = document.querySelector('video');
     if (video && video !== attachedVideo) {
-      if (attachedVideo) {
-        attachedVideo.removeEventListener('timeupdate', onVideoTimeUpdate);
-        attachedVideo.removeEventListener('playing', onVideoPlaying);
-        attachedVideo.removeEventListener('loadedmetadata', onVideoPlaying);
-      }
+      detachVideo();
       attachedVideo = video;
       attachedVideo.addEventListener('timeupdate', onVideoTimeUpdate);
       attachedVideo.addEventListener('playing', onVideoPlaying);
@@ -421,12 +451,16 @@
   });
 
   // ---------------------------------------------------------------------------
-  // 5. Lightweight D-Pad Settings Overlay (Menu / Green / Long-press Back)
+  // 5. Lightweight D-Pad Settings Overlay (Trusted Types safe; Menu/Green/Long Back)
   // ---------------------------------------------------------------------------
   const SPEEDS = [1.0, 1.25, 1.5, 1.75, 2.0];
   let menuOpen = false;
   let menuEl = null;
   let menuIdx = 0;
+
+  function isBackKey(code) {
+    return code === 27 || code === 8 || code === 461 || code === 4;
+  }
 
   function getMenuItems() {
     const items = [
@@ -507,24 +541,43 @@
     let appInfo = '';
     try {
       const info = JSON.parse(bridge()?.getAppInfoJson() || '{}');
-      if (info.version) appInfo = `v${info.version} (${info.abi || ''})`;
+      if (info.version) appInfo = 'v' + info.version + (info.abi ? ' (' + info.abi + ')' : '');
     } catch (_) {}
 
-    menuEl.innerHTML =
-      `<div style="font-size:26px;font-weight:600;margin-bottom:6px;">Settings</div>` +
-      `<div style="font-size:14px;color:#aaa;margin-bottom:18px;">D-Pad Up/Down · OK to toggle · Back to close ${appInfo ? '· ' + appInfo : ''}</div>` +
-      items
-        .map((item, idx) => {
-          const focused = idx === menuIdx;
-          return (
-            `<div style="display:flex;justify-content:space-between;align-items:center;` +
-            `padding:10px 16px;margin:4px 0;border-radius:8px;font-size:20px;` +
-            `background:${focused ? '#ffffff' : 'rgba(255,255,255,0.06)'};` +
-            `color:${focused ? '#0f0f0f' : '#f1f1f1'};">` +
-            `<span>${item.label}</span><span style="font-weight:600;">${item.value()}</span></div>`
-          );
-        })
-        .join('');
+    // Use pure DOM APIs (Trusted Types safe under YouTube's CSP)
+    menuEl.textContent = '';
+
+    const titleEl = document.createElement('div');
+    titleEl.style.cssText = 'font-size:26px;font-weight:600;margin-bottom:6px;';
+    titleEl.textContent = 'Settings';
+    menuEl.appendChild(titleEl);
+
+    const subEl = document.createElement('div');
+    subEl.style.cssText = 'font-size:14px;color:#aaa;margin-bottom:18px;';
+    subEl.textContent =
+      'D-Pad Up/Down · OK to toggle · Back to close' + (appInfo ? ' · ' + appInfo : '');
+    menuEl.appendChild(subEl);
+
+    for (let idx = 0; idx < items.length; idx++) {
+      const item = items[idx];
+      const focused = idx === menuIdx;
+      const row = document.createElement('div');
+      row.style.cssText =
+        'display:flex;justify-content:space-between;align-items:center;' +
+        'padding:10px 16px;margin:4px 0;border-radius:8px;font-size:20px;' +
+        'background:' + (focused ? '#ffffff' : 'rgba(255,255,255,0.06)') + ';' +
+        'color:' + (focused ? '#0f0f0f' : '#f1f1f1') + ';';
+
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = item.label;
+      const valSpan = document.createElement('span');
+      valSpan.style.fontWeight = '600';
+      valSpan.textContent = item.value();
+
+      row.appendChild(labelSpan);
+      row.appendChild(valSpan);
+      menuEl.appendChild(row);
+    }
   }
 
   function openMenu() {
@@ -556,6 +609,14 @@
     'keydown',
     (e) => {
       const code = e.keyCode;
+
+      // Ignore repeated Back keydowns while the user is still holding Back after opening the menu
+      if (backLongPressed && isBackKey(code)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+      }
+
       if (menuOpen) {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -570,7 +631,7 @@
           items[menuIdx].action();
           saveSettings();
           renderMenu();
-        } else if (code === 27 || code === 8 || code === 461 || code === 4) {
+        } else if (isBackKey(code)) {
           closeMenu();
         }
         return;
@@ -585,7 +646,7 @@
       }
 
       // Long-press Back (~700ms) opens settings
-      if ((code === 27 || code === 8 || code === 461 || code === 4) && !e.repeat && !backDownTimer) {
+      if (isBackKey(code) && !e.repeat && !backDownTimer) {
         backLongPressed = false;
         backDownTimer = setTimeout(() => {
           backLongPressed = true;
@@ -601,7 +662,7 @@
     'keyup',
     (e) => {
       const code = e.keyCode;
-      if (code === 27 || code === 8 || code === 461 || code === 4) {
+      if (isBackKey(code)) {
         if (backDownTimer) {
           clearTimeout(backDownTimer);
           backDownTimer = null;
@@ -610,7 +671,12 @@
           backLongPressed = false;
           e.preventDefault();
           e.stopImmediatePropagation();
+          return;
         }
+      }
+      if (menuOpen) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
       }
     },
     true
