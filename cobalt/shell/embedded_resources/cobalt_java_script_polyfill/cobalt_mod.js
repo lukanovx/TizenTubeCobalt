@@ -640,9 +640,9 @@
       gradient +
       ';opacity:0.82;border-radius:inherit;z-index:10;}';
     setSbCss(
-      'ytlr-progress-bar:not([hybridnavfocusable="false"]) [idomkey="slider"]::after' +
+      'ytlr-progress-bar [idomkey="slider"]::after' +
         box +
-        'ytlr-progress-bar:not([hybridnavfocusable="false"]) [idomkey="progress-bar"]' +
+        'ytlr-progress-bar [idomkey="progress-bar"]' +
         ':not(:has([idomkey="progress-bar"])):not(:has([idomkey="slider"]))::after' +
         box
     );
