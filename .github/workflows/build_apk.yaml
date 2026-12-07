@@ -110,14 +110,21 @@ jobs:
           gclient sync -v --no-history --shallow --nohooks
           gclient runhooks -v
 
-      - name: Generate Android Debug Keystore
+      - name: Prepare Android Keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          mkdir -p src/.android
-          mkdir -p "$HOME/.android"
-          keytool -genkey -v -keystore src/.android/debug.keystore \
-            -storepass android -alias androiddebugkey -keypass android \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+          mkdir -p src/.android "$HOME/.android"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "Restoring persistent keystore from ANDROID_KEYSTORE_BASE64 secret..."
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > src/.android/debug.keystore
+          else
+            echo "ANDROID_KEYSTORE_BASE64 secret not set; generating ephemeral debug keystore..."
+            keytool -genkey -v -keystore src/.android/debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
           cp src/.android/debug.keystore "$HOME/.android/debug.keystore"
 
       - name: Restore ccache
