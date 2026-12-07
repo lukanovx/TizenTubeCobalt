@@ -1,0 +1,40 @@
+name: Keep ccache Alive
+
+on:
+  schedule:
+    # Twice a week (Sun & Thu at 03:00 UTC) so the gap is always 3-4 days (< 7-day eviction)
+    - cron: "0 3 * * 0,4"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Touch arm gold ccache entry
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/ccache_archive/ccache.tar
+          key: ccache-v2-arm-gold-ltotrue-keepalive
+          restore-keys: |
+            ccache-v2-arm-gold-ltotrue-
+          lookup-only: true
+
+      - name: Report cache status
+        run: |
+          echo "Matched cache key: ${{ steps.cache.outputs.cache-matched-key || 'none' }}"
+
+      - name: Prune previous keepalive runs
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api "repos/${{ github.repository }}/actions/workflows/cache_keepalive.yaml/runs?per_page=100" \
+            --jq ".workflow_runs[] | select(.id != ${{ github.run_id }} and .status == \"completed\") | .id" | \
+          while read -r id; do
+            [ -n "$id" ] && gh api -X DELETE "repos/${{ github.repository }}/actions/runs/${id}" || true
+          done
