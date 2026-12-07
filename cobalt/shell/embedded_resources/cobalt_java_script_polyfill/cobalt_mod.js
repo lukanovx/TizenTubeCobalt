@@ -10,10 +10,25 @@
   'use strict';
 
   if (window.__cobaltModLoaded) return;
-  if (!/(^|\.)youtube\.com$/i.test(location.hostname || '')) return;
+  const isTopFrame = window === window.top;
+  let isYouTubeOrigin = /(^|\.)youtube\.com$/i.test(location.hostname || '');
+  if (!isYouTubeOrigin && !isTopFrame) {
+    try {
+      isYouTubeOrigin = /(^|\.)youtube\.com$/i.test(window.top.location.hostname || '');
+    } catch (_) {}
+  }
+  if (!isYouTubeOrigin) return;
   window.__cobaltModLoaded = true;
 
-  const bridge = () => (typeof window.CobaltModBridge !== 'undefined' ? window.CobaltModBridge : null);
+  const bridge = () => {
+    try {
+      if (typeof window.CobaltModBridge !== 'undefined') return window.CobaltModBridge;
+      if (!isTopFrame && typeof window.top.CobaltModBridge !== 'undefined') {
+        return window.top.CobaltModBridge;
+      }
+    } catch (_) {}
+    return null;
+  };
 
   // ---------------------------------------------------------------------------
   // 1. Settings (persisted via ModBridge SharedPreferences, localStorage fallback)
@@ -64,6 +79,20 @@
   }
 
   let settings = loadSettings();
+  if (isTopFrame) {
+    window.__cobaltModSettings = settings;
+  }
+
+  function currentSettings() {
+    if (!isTopFrame) {
+      try {
+        if (window.top && window.top.__cobaltModSettings) {
+          return window.top.__cobaltModSettings;
+        }
+      } catch (_) {}
+    }
+    return settings;
+  }
 
   function saveSettings() {
     const json = JSON.stringify(settings);
@@ -90,12 +119,13 @@
 
   function sanitizeShelves(contents) {
     if (!Array.isArray(contents)) return contents;
+    const cfg = currentSettings();
     const out = [];
     for (let i = 0; i < contents.length; i++) {
       const item = contents[i];
       if (!item) continue;
-      if (settings.adblock && item.adSlotRenderer) continue;
-      if (settings.hideShorts && item.shelfRenderer) {
+      if (cfg.adblock && item.adSlotRenderer) continue;
+      if (cfg.hideShorts && item.shelfRenderer) {
         if (item.shelfRenderer.tvhtml5ShelfRendererType === 'TVHTML5_SHELF_RENDERER_TYPE_SHORTS') {
           continue;
         }
@@ -104,8 +134,8 @@
       if (Array.isArray(listItems)) {
         item.shelfRenderer.content.horizontalListRenderer.items = listItems.filter((tile) => {
           if (!tile) return false;
-          if (settings.adblock && tile.adSlotRenderer) return false;
-          if (settings.hideShorts) {
+          if (cfg.adblock && tile.adSlotRenderer) return false;
+          if (cfg.hideShorts) {
             if (tile.tileRenderer?.tvhtml5ShelfRendererType === 'TVHTML5_TILE_RENDERER_TYPE_SHORTS') return false;
             if (tile.lockupViewModel?.contentType === 'LOCKUP_CONTENT_TYPE_SHORT') return false;
             if (tile.tileRenderer?.onSelectCommand?.reelWatchEndpoint) return false;
@@ -120,11 +150,13 @@
 
   function sanitizeInnerTubeJson(data) {
     if (!data || typeof data !== 'object') return data;
+    const cfg = currentSettings();
     try {
-      if (settings.adblock) {
+      if (cfg.adblock) {
         if (data.adPlacements) data.adPlacements = [];
         if (data.adSlots) data.adSlots = [];
         if (data.playerAds) data.playerAds = [];
+        if (data.adBreakHeartbeatParams) delete data.adBreakHeartbeatParams;
         if (Array.isArray(data.entries)) {
           data.entries = data.entries.filter(
             (e) => !e?.command?.reelWatchEndpoint?.adClientParams?.isAd
@@ -255,6 +287,32 @@
       });
     }
   }
+
+  // Lightweight, seek-safe JSON.parse filter (strips ad keys only; never touches JSON.stringify)
+  const origJsonParse = JSON.parse;
+  JSON.parse = function () {
+    const res = origJsonParse.apply(this, arguments);
+    if (res && typeof res === 'object') {
+      sanitizeInnerTubeJson(res);
+    }
+    return res;
+  };
+
+  // Also sanitize Response.prototype.json() for InnerTube responses
+  if (typeof Response !== 'undefined' && Response.prototype && typeof Response.prototype.json === 'function') {
+    const origRespJson = Response.prototype.json;
+    Response.prototype.json = function () {
+      return origRespJson.apply(this, arguments).then((data) => {
+        if (data && typeof data === 'object') {
+          sanitizeInnerTubeJson(data);
+        }
+        return data;
+      });
+    };
+  }
+
+  // Only run UI, SponsorBlock, playback speed, AFR, and D-pad menu in the top frame
+  if (!isTopFrame) return;
 
   // ---------------------------------------------------------------------------
   // 3. Lightweight Toast UI
