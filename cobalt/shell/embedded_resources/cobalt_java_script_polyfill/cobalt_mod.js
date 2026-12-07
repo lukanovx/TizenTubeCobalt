@@ -616,11 +616,134 @@
     maybeApplyAutoFrameRate();
   }
 
+  // ---------------------------------------------------------------------------
+  // 4b. Lightweight Video Queue ({ videoId, title } only; zero _yttv internals)
+  // ---------------------------------------------------------------------------
+  const MAX_QUEUE_SIZE = 50;
+  const THUMB_VID_RE = /\/vi(?:_webp)?\/([a-zA-Z0-9_-]{11})\//;
+  const videoQueue = [];
+  let queueAdvancing = false;
+
+  function isWatchPage() {
+    const hash = location.hash || '';
+    return /^#?\/watch\b/i.test(hash) || /^\/watch\b/i.test(location.pathname || '');
+  }
+
+  // Returns the single unique 11-char videoId in `root`, `null` if none, or `false` if ambiguous (2+).
+  function uniqueVideoIdIn(root) {
+    if (!root) return null;
+    const ids = new Set();
+    const addMatch = (str, re) => {
+      if (!str) return;
+      const m = str.match(re);
+      if (m) ids.add(m[1]);
+    };
+    const imgs = root.querySelectorAll ? root.querySelectorAll('img[src]') : [];
+    for (let i = 0; i < imgs.length && ids.size < 2; i++) {
+      addMatch(imgs[i].src, THUMB_VID_RE);
+    }
+    if (ids.size < 2) {
+      const styled = root.querySelectorAll ? root.querySelectorAll('[style*="ytimg.com"]') : [];
+      for (let i = 0; i < styled.length && ids.size < 2; i++) {
+        addMatch(styled[i].getAttribute('style'), THUMB_VID_RE);
+      }
+    }
+    if (ids.size < 2) {
+      const links = root.querySelectorAll ? root.querySelectorAll('a[href*="v="]') : [];
+      for (let i = 0; i < links.length && ids.size < 2; i++) {
+        addMatch(links[i].getAttribute('href'), /[?&]v=([a-zA-Z0-9_-]{11})/);
+      }
+    }
+    if (ids.size < 2) {
+      try {
+        addMatch(getComputedStyle(root).backgroundImage, THUMB_VID_RE);
+      } catch (_) {}
+    }
+    if (ids.size > 1) return false;
+    return ids.size === 1 ? ids.values().next().value : null;
+  }
+
+  function extractTitleFromNode(root, fallbackId) {
+    let raw = root.getAttribute?.('aria-label') || '';
+    if (!raw && root.querySelector) {
+      const titleNode = root.querySelector('[class*="title" i], h1, h2, h3');
+      raw = titleNode?.textContent || '';
+    }
+    if (!raw) {
+      const text = (root.innerText || root.textContent || '').trim();
+      raw = text.split('\n').map((s) => s.trim()).find(Boolean) || '';
+    }
+    raw = raw.replace(/\s+/g, ' ').trim();
+    if (!raw) return fallbackId;
+    return raw.length > 48 ? raw.slice(0, 45) + '...' : raw;
+  }
+
+  function extractFocusedTile() {
+    // Prefer YouTube TV's explicit focused tile before falling back to activeElement
+    const focusedTile = document.querySelector(
+      'ytlr-tile-renderer[focused], ytlr-lockup-view-model[focused], .ytlr-tile-renderer--focused'
+    );
+    let el =
+      focusedTile ||
+      (document.activeElement && document.activeElement !== document.body
+        ? document.activeElement
+        : null);
+    for (let depth = 0; el && el !== document.body && depth < 6; depth++) {
+      const res = uniqueVideoIdIn(el);
+      if (res === false) break; // Reached a multi-tile container (shelf/grid); stop climbing
+      if (res) {
+        return { videoId: res, title: extractTitleFromNode(el, res) };
+      }
+      el = el.parentElement;
+    }
+    return null;
+  }
+
+  function addFocusedToQueue() {
+    const item = extractFocusedTile();
+    if (!item) {
+      showToast('Focus a video tile to queue');
+      return;
+    }
+    if (videoQueue.some((v) => v.videoId === item.videoId)) {
+      showToast('Already in queue: ' + item.title);
+      return;
+    }
+    if (videoQueue.length >= MAX_QUEUE_SIZE) {
+      showToast('Queue full (' + MAX_QUEUE_SIZE + ')');
+      return;
+    }
+    videoQueue.push(item);
+    showToast('Queued (#' + videoQueue.length + '): ' + item.title);
+  }
+
+  function playNextInQueue() {
+    if (!videoQueue.length || queueAdvancing) return false;
+    queueAdvancing = true;
+    setTimeout(() => {
+      queueAdvancing = false;
+    }, 2000);
+    const next = videoQueue.shift();
+    showToast('Up next: ' + next.title);
+    setTimeout(() => {
+      location.hash = '#/watch?v=' + next.videoId;
+    }, 300);
+    return true;
+  }
+
+  function onVideoEnded() {
+    if (!videoQueue.length || !isWatchPage()) return;
+    const p = document.querySelector('.html5-video-player');
+    if (p?.classList.contains('ad-showing') || p?.classList.contains('ad-interrupting')) return;
+    playNextInQueue();
+  }
+
   function detachVideo() {
     if (!attachedVideo) return;
     attachedVideo.removeEventListener('timeupdate', onVideoTimeUpdate);
     attachedVideo.removeEventListener('playing', onVideoPlaying);
     attachedVideo.removeEventListener('loadedmetadata', onVideoPlaying);
+    attachedVideo.removeEventListener('ended', onVideoEnded);
     attachedVideo = null;
   }
 
@@ -635,6 +758,7 @@
       attachedVideo.addEventListener('timeupdate', onVideoTimeUpdate);
       attachedVideo.addEventListener('playing', onVideoPlaying);
       attachedVideo.addEventListener('loadedmetadata', onVideoPlaying);
+      attachedVideo.addEventListener('ended', onVideoEnded);
     }
   }
 
@@ -657,7 +781,42 @@
   }
 
   function getMenuItems() {
-    const items = [
+    const items = [];
+
+    if (videoQueue.length > 0) {
+      items.push({
+        label: 'Play Next in Queue (' + videoQueue.length + ')',
+        value: () => 'PLAY',
+        action: () => {
+          closeMenu();
+          playNextInQueue();
+        },
+      });
+      for (let q = 0; q < videoQueue.length; q++) {
+        const entry = videoQueue[q];
+        const vid = entry.videoId;
+        items.push({
+          label: '#' + (q + 1) + ': ' + entry.title,
+          value: () => 'REMOVE',
+          action: () => {
+            const idx = videoQueue.findIndex((v) => v.videoId === vid);
+            if (idx !== -1) videoQueue.splice(idx, 1);
+            menuIdx = videoQueue.length ? Math.min(menuIdx, videoQueue.length) : 0;
+          },
+        });
+      }
+      items.push({
+        label: 'Clear Queue (' + videoQueue.length + ')',
+        value: () => 'CLEAR',
+        action: () => {
+          videoQueue.length = 0;
+          menuIdx = 0;
+          showToast('Queue cleared');
+        },
+      });
+    }
+
+    items.push(
       {
         label: 'AdBlock',
         value: () => (settings.adblock ? 'ON' : 'OFF'),
@@ -722,8 +881,8 @@
             } catch (_) {}
           }
         },
-      },
-    ];
+      }
+    );
 
     ['sponsor', 'selfpromo', 'intro', 'outro', 'interaction', 'filler'].forEach((cat) => {
       items.push({
@@ -736,6 +895,14 @@
         },
       });
     });
+
+    if (videoQueue.length === 0) {
+      items.push({
+        label: 'Queue (Yellow button on tile)',
+        value: () => 'EMPTY',
+        action: () => {},
+      });
+    }
 
     return items;
   }
@@ -783,6 +950,9 @@
       row.appendChild(labelSpan);
       row.appendChild(valSpan);
       menuEl.appendChild(row);
+      if (focused && typeof row.scrollIntoView === 'function') {
+        row.scrollIntoView({ block: 'nearest' });
+      }
     }
   }
 
@@ -810,7 +980,12 @@
 
   let backDownTimer = null;
   let backLongPressed = false;
-  let swallowBackKeyUp = false;
+  let swallowKeyUpCode = 0;
+
+  function isQueueKey(e) {
+    // Yellow button (405 / ColorF2Yellow) — does not conflict with Play/Pause or keyboard typing
+    return e.keyCode === 405 || e.key === 'ColorF2Yellow';
+  }
 
   window.addEventListener(
     'keydown',
@@ -824,15 +999,15 @@
         return;
       }
 
-      // After closing the menu with Back: swallow auto-repeats of that same press, and
-      // clear a stale flag (lost keyup) on a fresh press so it isn't eaten.
-      if (swallowBackKeyUp && isBackKey(code)) {
+      // Swallow auto-repeats of a key whose keyup should not leak to YouTube (Back/OK/Yellow),
+      // and clear a stale flag (lost keyup) on a fresh non-repeat press so it isn't eaten.
+      if (swallowKeyUpCode && code === swallowKeyUpCode) {
         if (e.repeat) {
           e.preventDefault();
           e.stopImmediatePropagation();
           return;
         }
-        swallowBackKeyUp = false;
+        swallowKeyUpCode = 0;
       }
 
       if (menuOpen) {
@@ -848,11 +1023,16 @@
         } else if (code === 13 || code === 23) {
           items[menuIdx].action();
           saveSettings();
-          renderMenu();
+          if (menuOpen) {
+            renderMenu();
+          } else {
+            // Action closed the menu (e.g., Play Next); swallow matching OK keyup
+            swallowKeyUpCode = code;
+          }
         } else if (isBackKey(code)) {
           closeMenu();
           // Don't let the matching keyup leak to YouTube and navigate back
-          swallowBackKeyUp = true;
+          swallowKeyUpCode = code;
         }
         return;
       }
@@ -862,6 +1042,17 @@
         e.preventDefault();
         e.stopImmediatePropagation();
         openMenu();
+        return;
+      }
+
+      // Queue focused tile while browsing (Yellow button)
+      if (!isWatchPage() && isQueueKey(e)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (!e.repeat) {
+          swallowKeyUpCode = code;
+          addFocusedToQueue();
+        }
         return;
       }
 
@@ -887,13 +1078,18 @@
           clearTimeout(backDownTimer);
           backDownTimer = null;
         }
-        if (backLongPressed || swallowBackKeyUp) {
+        if (backLongPressed) {
           backLongPressed = false;
-          swallowBackKeyUp = false;
           e.preventDefault();
           e.stopImmediatePropagation();
           return;
         }
+      }
+      if (swallowKeyUpCode && code === swallowKeyUpCode) {
+        swallowKeyUpCode = 0;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
       }
       if (menuOpen) {
         e.preventDefault();
