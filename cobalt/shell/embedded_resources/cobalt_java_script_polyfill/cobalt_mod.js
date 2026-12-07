@@ -507,87 +507,71 @@
   let recentSkips = new Map(); // UUID -> timestamp ms
   let attachedVideo = null;
   let lastAfrVideoId = null;
-  let sbOverlayEl = null;
-  let sbOverlayKey = null;
-  let sbAttachTimer = null;
+  const SB_STYLE_ID = 'cobalt-mod-sb-style';
+  let sbSheet = null;
+  let lastSbCss = '';
+
+  function getPageStyleNonce() {
+    // Check style[nonce] first; a script nonce only works if it matches style-src.
+    const selectors = ['style[nonce]', 'script[nonce]'];
+    for (let s = 0; s < selectors.length; s++) {
+      try {
+        const nodes = document.querySelectorAll(selectors[s]);
+        for (let i = 0; i < nodes.length; i++) {
+          if (nodes[i].nonce) return nodes[i].nonce;
+        }
+      } catch (_) {}
+    }
+    return '';
+  }
+
+  function setSbCss(css) {
+    // Primary: Constructable Stylesheet via CSSOM (exempt from style-src CSP, no DOM node).
+    if (typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in document) {
+      try {
+        if (!sbSheet) sbSheet = new CSSStyleSheet();
+        const sheets = document.adoptedStyleSheets;
+        if (css && !sheets.includes(sbSheet)) {
+          document.adoptedStyleSheets = [...sheets, sbSheet];
+        }
+        if (css !== lastSbCss) {
+          sbSheet.replaceSync(css);
+          lastSbCss = css;
+        }
+        return;
+      } catch (_) {
+        // Fall through to nonce-bearing <style> element.
+      }
+    }
+
+    let el = document.getElementById(SB_STYLE_ID);
+    if (!css) {
+      if (el && el.textContent) el.textContent = '';
+      lastSbCss = '';
+      return;
+    }
+    if (!el) {
+      el = document.createElement('style');
+      el.id = SB_STYLE_ID;
+      const nonce = getPageStyleNonce();
+      if (nonce) el.nonce = nonce;
+      (document.head || document.documentElement).appendChild(el);
+    }
+    if (el.textContent !== css) el.textContent = css;
+    lastSbCss = css;
+  }
 
   function clearSbOverlay() {
-    if (sbOverlayEl) {
-      sbOverlayEl.remove();
-      sbOverlayEl = null;
-    }
-    sbOverlayKey = null;
+    setSbCss('');
   }
 
-  function findProgressBarTrack() {
-    const bar = document.querySelector('ytlr-progress-bar');
-    if (!bar) return null;
-    const sliders = bar.querySelectorAll('[idomkey="slider"]');
-    if (sliders.length === 1) return sliders[0];
-    if (
-      sliders.length > 1 &&
-      sliders[0].parentElement &&
-      sliders[0].parentElement === sliders[sliders.length - 1].parentElement
-    ) {
-      return sliders[0].parentElement;
-    }
-    return null;
-  }
-
-  function prepareTrack(track) {
-    try {
-      if (getComputedStyle(track).position === 'static') {
-        track.style.position = 'relative';
-      }
-    } catch (_) {}
-    return track;
-  }
-
-  function attachOverlayToTrack(track, overlay) {
-    prepareTrack(track);
-    track.insertBefore(overlay, track.firstChild);
-  }
-
-  function ensureSbOverlay() {
-    if (!settings.sponsorblock || !currentVideoId || !currentSegments.length || !isWatchPage()) {
-      clearSbOverlay();
-      return;
-    }
-    const video = attachedVideo;
-    if (!video || !Number.isFinite(video.duration) || video.duration <= 0) return;
-
-    const player = document.querySelector('.html5-video-player');
-    if (player?.classList.contains('ad-showing') || player?.classList.contains('ad-interrupting')) {
-      clearSbOverlay();
-      return;
-    }
-
-    const duration = video.duration;
-    const enabledCats = getEnabledCategories().sort().join(',');
-    const key = currentVideoId + '|' + Math.round(duration) + '|' + currentSegments.length + '|' + enabledCats;
-
-    if (sbOverlayKey === key && (!sbOverlayEl || sbOverlayEl.isConnected)) return;
-
-    const track = findProgressBarTrack();
-    if (!track) return;
-
-    if (sbOverlayEl && sbOverlayKey === key) {
-      // Same video/segments, just re-attach after YouTube re-rendered controls
-      attachOverlayToTrack(track, sbOverlayEl);
-      return;
-    }
-
-    clearSbOverlay();
-    const overlay = document.createElement('div');
-    overlay.style.cssText =
-      'position:absolute;left:0;right:0;top:0;bottom:0;pointer-events:none;overflow:hidden;';
-
-    let count = 0;
+  function buildSbGradient(duration) {
+    const segs = [];
     for (let i = 0; i < currentSegments.length; i++) {
       const seg = currentSegments[i];
-      if (!seg || !Array.isArray(seg.segment)) continue;
-      if (seg.actionType === 'full') continue;
-      if (!settings.sbCategories[seg.category] && seg.category !== 'poi_highlight') continue;
+      if (!seg || !Array.isArray(seg.segment) || seg.actionType === 'full') continue;
+      const isPoi = seg.category === 'poi_highlight';
+      if (!isPoi && !settings.sbCategories[seg.category]) continue;
       if (
         typeof seg.videoDuration === 'number' &&
         seg.videoDuration > 0 &&
@@ -598,28 +582,70 @@
 
       const start = Math.max(0, Math.min(duration, seg.segment[0]));
       const end = Math.max(start, Math.min(duration, seg.segment[1]));
-      const leftPct = (start / duration) * 100;
-      const rawWidthPct = seg.category === 'poi_highlight' ? 0.5 : ((end - start) / duration) * 100;
-      const widthPct = Math.min(100 - leftPct, Math.max(0.3, rawWidthPct));
-      if (widthPct <= 0) continue;
+      const a = (start / duration) * 100;
+      const rawB = isPoi ? a + 0.5 : (end / duration) * 100;
+      const b = Math.min(100, Math.max(a + 0.3, rawB));
+      if (b <= a) continue;
+      segs.push([a, b, CATEGORY_COLORS[seg.category] || '#00d400']);
+    }
+    if (!segs.length) return null;
 
-      const marker = document.createElement('div');
-      marker.style.cssText =
-        'position:absolute;top:0;bottom:0;left:' +
-        leftPct.toFixed(3) +
-        '%;width:' +
-        widthPct.toFixed(3) +
-        '%;background:' +
-        (CATEGORY_COLORS[seg.category] || '#00d400') +
-        ';opacity:0.78;';
-      overlay.appendChild(marker);
-      count++;
+    segs.sort((x, y) => x[0] - y[0]);
+    const stops = [];
+    let cur = 0;
+    for (let i = 0; i < segs.length; i++) {
+      const a0 = segs[i][0];
+      const b = segs[i][1];
+      const color = segs[i][2];
+      const a = Math.max(cur, a0);
+      if (b <= a) continue;
+      if (a > cur) {
+        stops.push('transparent ' + cur.toFixed(3) + '% ' + a.toFixed(3) + '%');
+      }
+      stops.push(color + ' ' + a.toFixed(3) + '% ' + b.toFixed(3) + '%');
+      cur = b;
+    }
+    if (!stops.length) return null;
+    if (cur < 100) {
+      stops.push('transparent ' + cur.toFixed(3) + '% 100%');
+    }
+    return 'linear-gradient(to right,' + stops.join(',') + ')';
+  }
+
+  function ensureSbOverlay() {
+    if (!settings.sponsorblock || !currentVideoId || !currentSegments.length || !isWatchPage()) {
+      clearSbOverlay();
+      return;
+    }
+    const video = attachedVideo;
+    if (!video || !Number.isFinite(video.duration) || video.duration <= 0) {
+      clearSbOverlay();
+      return;
     }
 
-    sbOverlayKey = key;
-    if (count === 0) return;
-    sbOverlayEl = overlay;
-    attachOverlayToTrack(track, sbOverlayEl);
+    const player = document.querySelector('.html5-video-player');
+    if (player?.classList.contains('ad-showing') || player?.classList.contains('ad-interrupting')) {
+      clearSbOverlay();
+      return;
+    }
+
+    const gradient = buildSbGradient(video.duration);
+    if (!gradient) {
+      clearSbOverlay();
+      return;
+    }
+    const box =
+      '{content:"";position:absolute;top:0;right:0;bottom:0;left:0;' +
+      'pointer-events:none;background:' +
+      gradient +
+      ';opacity:0.82;border-radius:inherit;z-index:10;}';
+    setSbCss(
+      'ytlr-progress-bar:not([hybridnavfocusable="false"]) [idomkey="slider"]::after' +
+        box +
+        'ytlr-progress-bar:not([hybridnavfocusable="false"]) [idomkey="progress-bar"]' +
+        ':not(:has([idomkey="progress-bar"])):not(:has([idomkey="slider"]))::after' +
+        box
+    );
   }
 
   function extractVideoId() {
@@ -738,6 +764,15 @@
       if (!seg || !Array.isArray(seg.segment)) continue;
       if (seg.actionType && seg.actionType !== 'skip') continue;
       if (!settings.sbCategories[seg.category]) continue;
+      if (
+        Number.isFinite(video.duration) &&
+        video.duration > 0 &&
+        typeof seg.videoDuration === 'number' &&
+        seg.videoDuration > 0 &&
+        Math.abs(seg.videoDuration - video.duration) > 2
+      ) {
+        continue;
+      }
 
       const start = seg.segment[0];
       const end = seg.segment[1];
@@ -955,9 +990,6 @@
       attachedVideo.addEventListener('loadedmetadata', onVideoPlaying);
       attachedVideo.addEventListener('durationchange', onVideoDurationChange);
       attachedVideo.addEventListener('ended', onVideoEnded);
-    }
-    if (currentSegments.length && (!sbOverlayEl || !sbOverlayEl.isConnected)) {
-      ensureSbOverlay();
     }
   }
 
@@ -1293,12 +1325,6 @@
           }
         }
         return;
-      }
-
-      // Re-attach SponsorBlock scrubber overlay cheaply when D-pad wakes up player controls
-      if (settings.sponsorblock && currentSegments.length && isWatchPage() && (!sbOverlayEl || !sbOverlayEl.isConnected)) {
-        clearTimeout(sbAttachTimer);
-        sbAttachTimer = setTimeout(ensureSbOverlay, 150);
       }
 
       // Long-press Back (~700ms) opens settings
