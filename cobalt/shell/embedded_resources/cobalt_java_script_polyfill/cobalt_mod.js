@@ -106,7 +106,8 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 2. Surgical InnerTube AdBlock (fetch/XHR/JSON.parse/Response.json; NO JSON.stringify hook)
+  // 2. Zero-Copy InnerTube AdBlock (in-place JSON.parse / Response.json / XHR json;
+  //    NO fetch buffering, NO JSON.stringify re-serialization, NO JSON.stringify hook)
   //    Installed per realm so same-origin about:blank iframes (e.g. YouTube TV's
   //    pristine-API _yttv frame) can never hand the page unpatched natives.
   // ---------------------------------------------------------------------------
@@ -169,9 +170,18 @@
         if (data.playerAds) data.playerAds = [];
         if (data.adBreakHeartbeatParams) delete data.adBreakHeartbeatParams;
         if (Array.isArray(data.entries)) {
-          data.entries = data.entries.filter(
-            (e) => !e?.command?.reelWatchEndpoint?.adClientParams?.isAd
-          );
+          let hasAd = false;
+          for (let i = 0; i < data.entries.length; i++) {
+            if (data.entries[i]?.command?.reelWatchEndpoint?.adClientParams?.isAd) {
+              hasAd = true;
+              break;
+            }
+          }
+          if (hasAd) {
+            data.entries = data.entries.filter(
+              (e) => !e?.command?.reelWatchEndpoint?.adClientParams?.isAd
+            );
+          }
         }
       }
 
@@ -206,105 +216,42 @@
     return data;
   }
 
-  function patchFetch(win) {
-    if (typeof win.fetch !== 'function') return;
-    const origFetch = win.fetch;
-    const RespCtor = win.Response;
-    const HeadersCtor = win.Headers;
-    win.fetch = function (input) {
-      const url = toUrlString(input);
-      if (!INNERTUBE_RE.test(url)) {
-        return origFetch.apply(this, arguments);
-      }
-      return origFetch.apply(this, arguments).then((resp) => {
-        if (!resp || !resp.ok) return resp;
-        const ct = resp.headers?.get('content-type') || '';
-        if (!ct.includes('json')) return resp;
-        return resp
-          .clone()
-          .text()
-          .then((text) => {
-            try {
-              const sanitized = JSON.stringify(sanitizeInnerTubeJson(origJsonParse(text)));
-              const headers = new HeadersCtor(resp.headers);
-              headers.delete('content-length');
-              headers.delete('content-encoding');
-              const outResp = new RespCtor(sanitized, {
-                status: resp.status,
-                statusText: resp.statusText,
-                headers,
-              });
-              try {
-                Object.defineProperty(outResp, 'url', { value: resp.url });
-              } catch (_) {}
-              return outResp;
-            } catch (_) {
-              return resp;
-            }
-          })
-          .catch(() => resp);
-      });
-    };
-  }
-
-  function patchXhr(win) {
+  // Only intercept XHR when responseType === 'json' (text XHRs are sanitized in-place
+  // via patched JSON.parse with zero re-serialization overhead).
+  function patchXhrJson(win) {
     const XHR = win.XMLHttpRequest;
     if (typeof XHR === 'undefined' || !XHR.prototype) return;
     const proto = XHR.prototype;
     const origOpen = proto.open;
-    const textDesc = Object.getOwnPropertyDescriptor(proto, 'responseText');
     const respDesc = Object.getOwnPropertyDescriptor(proto, 'response');
+    if (!respDesc || !respDesc.get || !respDesc.configurable) return;
 
     proto.open = function (method, url) {
       this.__cobaltModUrl = toUrlString(url);
-      this.__cobaltModSanitized = undefined;
       this.__cobaltModSanitizedJson = undefined;
       return origOpen.apply(this, arguments);
     };
 
-    const getSanitizedText = (xhr) => {
-      const raw = textDesc ? textDesc.get.call(xhr) : '';
-      if (!xhr.__cobaltModUrl || !INNERTUBE_RE.test(xhr.__cobaltModUrl)) return raw;
-      if (xhr.readyState !== 4 || !raw) return raw;
-      if (xhr.__cobaltModSanitized !== undefined) return xhr.__cobaltModSanitized;
-      try {
-        xhr.__cobaltModSanitized = JSON.stringify(sanitizeInnerTubeJson(origJsonParse(raw)));
-      } catch (_) {
-        xhr.__cobaltModSanitized = raw;
-      }
-      return xhr.__cobaltModSanitized;
-    };
-
-    if (textDesc && textDesc.get && textDesc.configurable) {
-      Object.defineProperty(proto, 'responseText', {
-        configurable: true,
-        get() {
-          return getSanitizedText(this);
-        },
-      });
-    }
-    if (respDesc && respDesc.get && respDesc.configurable) {
-      Object.defineProperty(proto, 'response', {
-        configurable: true,
-        get() {
-          if (this.__cobaltModUrl && INNERTUBE_RE.test(this.__cobaltModUrl)) {
-            if (!this.responseType || this.responseType === 'text') {
-              return getSanitizedText(this);
-            }
-            if (this.responseType === 'json' && this.readyState === 4) {
-              if (this.__cobaltModSanitizedJson !== undefined) {
-                return this.__cobaltModSanitizedJson;
-              }
-              const rawObj = respDesc.get.call(this);
-              this.__cobaltModSanitizedJson =
-                rawObj && typeof rawObj === 'object' ? sanitizeInnerTubeJson(rawObj) : rawObj;
-              return this.__cobaltModSanitizedJson;
-            }
+    Object.defineProperty(proto, 'response', {
+      configurable: true,
+      get() {
+        if (
+          this.responseType === 'json' &&
+          this.readyState === 4 &&
+          this.__cobaltModUrl &&
+          INNERTUBE_RE.test(this.__cobaltModUrl)
+        ) {
+          if (this.__cobaltModSanitizedJson !== undefined) {
+            return this.__cobaltModSanitizedJson;
           }
-          return respDesc.get.call(this);
-        },
-      });
-    }
+          const rawObj = respDesc.get.call(this);
+          this.__cobaltModSanitizedJson =
+            rawObj && typeof rawObj === 'object' ? sanitizeInnerTubeJson(rawObj) : rawObj;
+          return this.__cobaltModSanitizedJson;
+        }
+        return respDesc.get.call(this);
+      },
+    });
   }
 
   // Lightweight, seek-safe JSON.parse filter (strips ad keys only; never touches JSON.stringify)
@@ -364,11 +311,29 @@
         },
       });
     }
-  }
 
-  // Pristine parser captured from this (already-guarded) realm, used internally so we
-  // never double-sanitize inside our own fetch/XHR rewrites.
-  const origJsonParse = JSON.parse.bind(JSON);
+    // Also patch iframes immediately upon DOM insertion so window.frames[i] / window[i]
+    // accessors cannot bypass contentWindow/contentDocument getters.
+    const nodeProto = win.Node && win.Node.prototype;
+    if (nodeProto) {
+      const patchInsert = (methodName) => {
+        const orig = nodeProto[methodName];
+        if (typeof orig !== 'function') return;
+        nodeProto[methodName] = function (node) {
+          const res = orig.apply(this, arguments);
+          if (node && node.tagName === 'IFRAME') {
+            try {
+              const w = cwDesc && cwDesc.get ? cwDesc.get.call(node) : node.contentWindow;
+              if (w) installAdBlock(w);
+            } catch (_) {}
+          }
+          return res;
+        };
+      };
+      patchInsert('appendChild');
+      patchInsert('insertBefore');
+    }
+  }
 
   function installAdBlock(win) {
     try {
@@ -378,8 +343,7 @@
     } catch (_) {
       return;
     }
-    try { patchFetch(win); } catch (_) {}
-    try { patchXhr(win); } catch (_) {}
+    try { patchXhrJson(win); } catch (_) {}
     try { patchJsonParse(win); } catch (_) {}
     try { patchResponseJson(win); } catch (_) {}
     try { patchIframeAccessors(win); } catch (_) {}
