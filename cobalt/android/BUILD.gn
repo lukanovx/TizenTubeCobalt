@@ -431,8 +431,8 @@ android_apk("cobalt_apk") {
   shared_libraries = [ ":libchrobalt" ]
   srcjar_deps = [ ":libchrobalt__jni_registration" ]
   include_size_info = is_official_build
-  version_code = "302"
-  version_name = "3.0.2"
+  version_code = "303"
+  version_name = "3.0.3"
   keystore_path = "//.android/debug.keystore"
   keystore_name = "androiddebugkey"
   keystore_password = "android"
