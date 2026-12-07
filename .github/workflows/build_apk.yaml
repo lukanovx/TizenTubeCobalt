@@ -31,7 +31,7 @@ on:
         type: boolean
         default: true
       release_tag:
-        description: "GitHub Release tag (optional; defaults to v<version>-build.<run_number>)"
+        description: "GitHub Release tag (optional; defaults to v<major>.<minor>.<run_number>)"
         required: false
         type: string
         default: ""
@@ -172,6 +172,24 @@ jobs:
           ccache -s
           ccache -z
 
+      - name: Set Dynamic APK Version
+        working-directory: src
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          BUILD_GN="cobalt/android/BUILD.gn"
+          BASE_VERSION=$(sed -n 's/^[[:space:]]*version_name[[:space:]]*=[[:space:]]*"\([0-9]*\.[0-9]*\).*/\1/p' "$BUILD_GN" | head -n 1)
+          BASE_CODE=$(sed -n 's/^[[:space:]]*version_code[[:space:]]*=[[:space:]]*"\([0-9]*\)".*/\1/p' "$BUILD_GN" | head -n 1)
+          BASE_VERSION="${BASE_VERSION:-3.0}"
+          BASE_CODE="${BASE_CODE:-300}"
+          NEW_CODE=$(( 10#$BASE_CODE + RUN_NUMBER ))
+          NEW_NAME="${BASE_VERSION}.${RUN_NUMBER}"
+          sed -i -E "s/^([[:space:]]*version_code[[:space:]]*=[[:space:]]*\")[0-9]+(\")/\1${NEW_CODE}\2/" "$BUILD_GN"
+          sed -i -E "s/^([[:space:]]*version_name[[:space:]]*=[[:space:]]*\")[^\"]+(\")/\1${NEW_NAME}\2/" "$BUILD_GN"
+          echo "Stamped APK version: ${NEW_NAME} (version_code=${NEW_CODE})"
+          grep -n -E 'version_(code|name)[[:space:]]*=' "$BUILD_GN"
+
       - name: GN Generate
         working-directory: src
         run: |
@@ -282,8 +300,8 @@ jobs:
           else
             VERSION_NAME=$(sed -n 's/^[[:space:]]*version_name[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' src/cobalt/android/BUILD.gn | head -n 1 || true)
             if [ -n "$VERSION_NAME" ]; then
-              RELEASE_TAG="v${VERSION_NAME}-build.${RUN_NUMBER}"
-              RELEASE_TITLE="TizenTube Cobalt v${VERSION_NAME} (Build #${RUN_NUMBER})"
+              RELEASE_TAG="v${VERSION_NAME}"
+              RELEASE_TITLE="TizenTube Cobalt v${VERSION_NAME}"
             else
               RELEASE_TAG="build-${RUN_NUMBER}"
               RELEASE_TITLE="TizenTube Cobalt (Build #${RUN_NUMBER})"
