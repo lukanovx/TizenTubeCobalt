@@ -62,6 +62,7 @@ public class ModBridge implements CobaltJavaScriptAndroidObject {
   private static final int CONNECT_TIMEOUT_MS = 4000;
   private static final int READ_TIMEOUT_MS = 5000;
   private static final int CACHE_MAX_ENTRIES = 128;
+  private static final int MAX_SETTINGS_JSON_LENGTH = 16 * 1024;
   private static final Pattern VIDEO_ID_PATTERN = Pattern.compile("^[a-zA-Z0-9_-]{11}$");
   private static final Set<String> ALLOWED_CATEGORIES =
       Set.of(
@@ -112,7 +113,14 @@ public class ModBridge implements CobaltJavaScriptAndroidObject {
 
   @CobaltJavaScriptInterface
   public void saveSettingsJson(String json) {
-    if (json == null || json.isEmpty()) {
+    if (json == null || json.isEmpty() || json.length() > MAX_SETTINGS_JSON_LENGTH) {
+      return;
+    }
+    try {
+      // Reject anything that isn't a JSON object so a bad write can't brick settings load.
+      new JSONObject(json);
+    } catch (Exception e) {
+      Log.w(TAG, "ModBridge: rejecting invalid settings JSON: %s", e);
       return;
     }
     mPrefs.edit().putString(KEY_SETTINGS, json).apply();

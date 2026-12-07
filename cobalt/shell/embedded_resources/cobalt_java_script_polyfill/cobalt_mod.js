@@ -106,14 +106,16 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 2. Surgical InnerTube AdBlock (fetch + XHR only; NO JSON.stringify hook)
+  // 2. Surgical InnerTube AdBlock (fetch/XHR/JSON.parse/Response.json; NO JSON.stringify hook)
+  //    Installed per realm so same-origin about:blank iframes (e.g. YouTube TV's
+  //    pristine-API _yttv frame) can never hand the page unpatched natives.
   // ---------------------------------------------------------------------------
-  const INNERTUBE_RE = /\/youtubei\/v1\/(player|next|browse|search|reel\/)/i;
+  const INNERTUBE_RE = /\/youtubei\/v1\/(player|next|browse|search|get_watch|reel\/)/i;
 
   function toUrlString(input) {
     if (typeof input === 'string') return input;
-    if (input instanceof URL) return input.href;
     if (input && typeof input.url === 'string') return input.url;
+    if (input && typeof input.href === 'string') return input.href;
     return input != null ? String(input) : '';
   }
 
@@ -124,7 +126,7 @@
     for (let i = 0; i < contents.length; i++) {
       const item = contents[i];
       if (!item) continue;
-      if (cfg.adblock && item.adSlotRenderer) continue;
+      if (cfg.adblock && (item.adSlotRenderer || item.tvMastheadRenderer)) continue;
       if (cfg.hideShorts && item.shelfRenderer) {
         if (item.shelfRenderer.tvhtml5ShelfRendererType === 'TVHTML5_SHELF_RENDERER_TYPE_SHORTS') {
           continue;
@@ -148,8 +150,17 @@
     return out;
   }
 
-  function sanitizeInnerTubeJson(data) {
+  function sanitizeInnerTubeJson(data, depth) {
     if (!data || typeof data !== 'object') return data;
+    depth = depth || 0;
+    if (depth > 2) return data;
+    // Small wrapper arrays (e.g. batched/get_watch style payloads); bounded to stay cheap.
+    if (Array.isArray(data)) {
+      if (data.length <= 4) {
+        for (let i = 0; i < data.length; i++) sanitizeInnerTubeJson(data[i], depth + 1);
+      }
+      return data;
+    }
     const cfg = currentSettings();
     try {
       if (cfg.adblock) {
@@ -163,6 +174,10 @@
           );
         }
       }
+
+      // Nested player/watch-next responses (get_watch, embedded configs)
+      if (data.playerResponse) sanitizeInnerTubeJson(data.playerResponse, depth + 1);
+      if (data.watchNextResponse) sanitizeInnerTubeJson(data.watchNextResponse, depth + 1);
 
       const tvBrowse =
         data.contents?.tvBrowseRenderer?.content?.tvSurfaceContentRenderer?.content
@@ -191,10 +206,12 @@
     return data;
   }
 
-  // Patch fetch() strictly for InnerTube JSON endpoints
-  if (typeof window.fetch === 'function') {
-    const origFetch = window.fetch;
-    window.fetch = function (input) {
+  function patchFetch(win) {
+    if (typeof win.fetch !== 'function') return;
+    const origFetch = win.fetch;
+    const RespCtor = win.Response;
+    const HeadersCtor = win.Headers;
+    win.fetch = function (input) {
       const url = toUrlString(input);
       if (!INNERTUBE_RE.test(url)) {
         return origFetch.apply(this, arguments);
@@ -208,11 +225,11 @@
           .text()
           .then((text) => {
             try {
-              const sanitized = JSON.stringify(sanitizeInnerTubeJson(JSON.parse(text)));
-              const headers = new Headers(resp.headers);
+              const sanitized = JSON.stringify(sanitizeInnerTubeJson(origJsonParse(text)));
+              const headers = new HeadersCtor(resp.headers);
               headers.delete('content-length');
               headers.delete('content-encoding');
-              const outResp = new Response(sanitized, {
+              const outResp = new RespCtor(sanitized, {
                 status: resp.status,
                 statusText: resp.statusText,
                 headers,
@@ -230,13 +247,15 @@
     };
   }
 
-  // Patch XMLHttpRequest strictly for InnerTube JSON endpoints
-  if (typeof XMLHttpRequest !== 'undefined') {
-    const origOpen = XMLHttpRequest.prototype.open;
-    const textDesc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'responseText');
-    const respDesc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'response');
+  function patchXhr(win) {
+    const XHR = win.XMLHttpRequest;
+    if (typeof XHR === 'undefined' || !XHR.prototype) return;
+    const proto = XHR.prototype;
+    const origOpen = proto.open;
+    const textDesc = Object.getOwnPropertyDescriptor(proto, 'responseText');
+    const respDesc = Object.getOwnPropertyDescriptor(proto, 'response');
 
-    XMLHttpRequest.prototype.open = function (method, url) {
+    proto.open = function (method, url) {
       this.__cobaltModUrl = toUrlString(url);
       this.__cobaltModSanitized = undefined;
       this.__cobaltModSanitizedJson = undefined;
@@ -249,23 +268,23 @@
       if (xhr.readyState !== 4 || !raw) return raw;
       if (xhr.__cobaltModSanitized !== undefined) return xhr.__cobaltModSanitized;
       try {
-        xhr.__cobaltModSanitized = JSON.stringify(sanitizeInnerTubeJson(JSON.parse(raw)));
+        xhr.__cobaltModSanitized = JSON.stringify(sanitizeInnerTubeJson(origJsonParse(raw)));
       } catch (_) {
         xhr.__cobaltModSanitized = raw;
       }
       return xhr.__cobaltModSanitized;
     };
 
-    if (textDesc && textDesc.configurable) {
-      Object.defineProperty(XMLHttpRequest.prototype, 'responseText', {
+    if (textDesc && textDesc.get && textDesc.configurable) {
+      Object.defineProperty(proto, 'responseText', {
         configurable: true,
         get() {
           return getSanitizedText(this);
         },
       });
     }
-    if (respDesc && respDesc.configurable) {
-      Object.defineProperty(XMLHttpRequest.prototype, 'response', {
+    if (respDesc && respDesc.get && respDesc.configurable) {
+      Object.defineProperty(proto, 'response', {
         configurable: true,
         get() {
           if (this.__cobaltModUrl && INNERTUBE_RE.test(this.__cobaltModUrl)) {
@@ -289,19 +308,24 @@
   }
 
   // Lightweight, seek-safe JSON.parse filter (strips ad keys only; never touches JSON.stringify)
-  const origJsonParse = JSON.parse;
-  JSON.parse = function () {
-    const res = origJsonParse.apply(this, arguments);
-    if (res && typeof res === 'object') {
-      sanitizeInnerTubeJson(res);
-    }
-    return res;
-  };
+  function patchJsonParse(win) {
+    const J = win.JSON;
+    if (!J || typeof J.parse !== 'function') return;
+    const realmParse = J.parse;
+    J.parse = function () {
+      const res = realmParse.apply(this, arguments);
+      if (res && typeof res === 'object') {
+        sanitizeInnerTubeJson(res);
+      }
+      return res;
+    };
+  }
 
-  // Also sanitize Response.prototype.json() for InnerTube responses
-  if (typeof Response !== 'undefined' && Response.prototype && typeof Response.prototype.json === 'function') {
-    const origRespJson = Response.prototype.json;
-    Response.prototype.json = function () {
+  function patchResponseJson(win) {
+    const R = win.Response;
+    if (typeof R === 'undefined' || !R.prototype || typeof R.prototype.json !== 'function') return;
+    const origRespJson = R.prototype.json;
+    R.prototype.json = function () {
       return origRespJson.apply(this, arguments).then((data) => {
         if (data && typeof data === 'object') {
           sanitizeInnerTubeJson(data);
@@ -309,6 +333,79 @@
         return data;
       });
     };
+  }
+
+  // Patch child realms the moment the page touches them, regardless of whether our
+  // document_start script has (or ever will) run inside the about:blank iframe.
+  function patchIframeAccessors(win) {
+    const proto = win.HTMLIFrameElement && win.HTMLIFrameElement.prototype;
+    if (!proto) return;
+    const cwDesc = Object.getOwnPropertyDescriptor(proto, 'contentWindow');
+    if (cwDesc && cwDesc.get && cwDesc.configurable) {
+      Object.defineProperty(proto, 'contentWindow', {
+        configurable: true,
+        enumerable: cwDesc.enumerable,
+        get() {
+          const w = cwDesc.get.call(this);
+          if (w) installAdBlock(w);
+          return w;
+        },
+      });
+    }
+    const cdDesc = Object.getOwnPropertyDescriptor(proto, 'contentDocument');
+    if (cdDesc && cdDesc.get && cdDesc.configurable) {
+      Object.defineProperty(proto, 'contentDocument', {
+        configurable: true,
+        enumerable: cdDesc.enumerable,
+        get() {
+          const d = cdDesc.get.call(this);
+          if (d && d.defaultView) installAdBlock(d.defaultView);
+          return d;
+        },
+      });
+    }
+  }
+
+  // Pristine parser captured from this (already-guarded) realm, used internally so we
+  // never double-sanitize inside our own fetch/XHR rewrites.
+  const origJsonParse = JSON.parse.bind(JSON);
+
+  function installAdBlock(win) {
+    try {
+      // Throws SecurityError for cross-origin frames -> skip them.
+      if (!win || win.__cobaltModAdBlockInstalled) return;
+      win.__cobaltModAdBlockInstalled = true;
+    } catch (_) {
+      return;
+    }
+    try { patchFetch(win); } catch (_) {}
+    try { patchXhr(win); } catch (_) {}
+    try { patchJsonParse(win); } catch (_) {}
+    try { patchResponseJson(win); } catch (_) {}
+    try { patchIframeAccessors(win); } catch (_) {}
+  }
+
+  installAdBlock(window);
+
+  // Initial page-embedded responses (if YouTube TV ever inlines them)
+  if (isTopFrame) {
+    ['ytInitialPlayerResponse', 'ytInitialData'].forEach((name) => {
+      try {
+        const d = Object.getOwnPropertyDescriptor(window, name);
+        if (d && (!d.configurable || d.get || d.set)) return;
+        let val = d ? sanitizeInnerTubeJson(d.value) : undefined;
+        Object.defineProperty(window, name, {
+          configurable: true,
+          enumerable: true,
+          get() {
+            return val;
+          },
+          set(v) {
+            val = sanitizeInnerTubeJson(v);
+          },
+        });
+      } catch (_) {}
+    });
   }
 
   // Only run UI, SponsorBlock, playback speed, AFR, and D-pad menu in the top frame
@@ -662,6 +759,7 @@
 
   let backDownTimer = null;
   let backLongPressed = false;
+  let swallowBackKeyUp = false;
 
   window.addEventListener(
     'keydown',
@@ -673,6 +771,17 @@
         e.preventDefault();
         e.stopImmediatePropagation();
         return;
+      }
+
+      // After closing the menu with Back: swallow auto-repeats of that same press, and
+      // clear a stale flag (lost keyup) on a fresh press so it isn't eaten.
+      if (swallowBackKeyUp && isBackKey(code)) {
+        if (e.repeat) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          return;
+        }
+        swallowBackKeyUp = false;
       }
 
       if (menuOpen) {
@@ -691,6 +800,8 @@
           renderMenu();
         } else if (isBackKey(code)) {
           closeMenu();
+          // Don't let the matching keyup leak to YouTube and navigate back
+          swallowBackKeyUp = true;
         }
         return;
       }
@@ -725,8 +836,9 @@
           clearTimeout(backDownTimer);
           backDownTimer = null;
         }
-        if (backLongPressed) {
+        if (backLongPressed || swallowBackKeyUp) {
           backLongPressed = false;
+          swallowBackKeyUp = false;
           e.preventDefault();
           e.stopImmediatePropagation();
           return;

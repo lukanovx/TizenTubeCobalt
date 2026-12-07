@@ -118,6 +118,11 @@ jobs:
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             echo "Restoring persistent keystore from ANDROID_KEYSTORE_BASE64 secret..."
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > src/.android/debug.keystore
+            # cobalt/android/BUILD.gn hardcodes alias 'androiddebugkey' / password 'android'.
+            if ! keytool -list -keystore src/.android/debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1; then
+              echo "::error::ANDROID_KEYSTORE_BASE64 must decode to a keystore with alias 'androiddebugkey' and store/key password 'android' (see cobalt/android/BUILD.gn)."
+              exit 1
+            fi
           else
             echo "ANDROID_KEYSTORE_BASE64 secret not set; generating ephemeral debug keystore..."
             keytool -genkey -v -keystore src/.android/debug.keystore \
