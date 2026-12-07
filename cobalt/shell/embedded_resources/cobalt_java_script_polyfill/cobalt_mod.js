@@ -37,6 +37,7 @@
     adblock: true,
     sponsorblock: true,
     sbToasts: true,
+    disableAv1: false,
     hideShorts: false,
     autoFrameRate: false,
     playbackSpeed: 1.0,
@@ -112,6 +113,11 @@
   //    pristine-API _yttv frame) can never hand the page unpatched natives.
   // ---------------------------------------------------------------------------
   const INNERTUBE_RE = /\/youtubei\/v1\/(player|next|browse|search|get_watch|reel\/)/i;
+  const AV1_RE = /(?:^|[=;,\s"'])av01(?:\.|["';,\s]|$)/i;
+
+  function isAv1Mime(mime) {
+    return typeof mime === 'string' && AV1_RE.test(mime);
+  }
 
   function toUrlString(input) {
     if (typeof input === 'string') return input;
@@ -182,6 +188,22 @@
               (e) => !e?.command?.reelWatchEndpoint?.adClientParams?.isAd
             );
           }
+        }
+      }
+
+      if (cfg.disableAv1 && Array.isArray(data.streamingData?.adaptiveFormats)) {
+        const fmts = data.streamingData.adaptiveFormats;
+        let hasAv1 = false;
+        let hasOtherVideo = false;
+        for (let i = 0; i < fmts.length; i++) {
+          const mt = fmts[i]?.mimeType;
+          if (typeof mt === 'string' && mt.startsWith('video/')) {
+            if (isAv1Mime(mt)) hasAv1 = true;
+            else hasOtherVideo = true;
+          }
+        }
+        if (hasAv1 && hasOtherVideo) {
+          data.streamingData.adaptiveFormats = fmts.filter((f) => !isAv1Mime(f?.mimeType));
         }
       }
 
@@ -335,6 +357,57 @@
     }
   }
 
+  // Optional fallback toggle: report AV1 (av01) as unsupported when disableAv1 is ON
+  // so YouTube TV selects hardware VP9 (4K60 HDR) instead of AV1.
+  function patchCodecChecks(win) {
+    const MS = win.MediaSource;
+    if (MS && typeof MS.isTypeSupported === 'function') {
+      const origSupported = MS.isTypeSupported;
+      MS.isTypeSupported = function (mime) {
+        if (currentSettings().disableAv1 && isAv1Mime(mime)) return false;
+        return origSupported.apply(this, arguments);
+      };
+    }
+
+    const HME = win.HTMLMediaElement;
+    if (HME && HME.prototype && typeof HME.prototype.canPlayType === 'function') {
+      let innerCanPlay = HME.prototype.canPlayType;
+      const wrappedCanPlay = function (mime) {
+        if (currentSettings().disableAv1 && isAv1Mime(mime)) return '';
+        return innerCanPlay.apply(this, arguments);
+      };
+      try {
+        Object.defineProperty(HME.prototype, 'canPlayType', {
+          configurable: true,
+          get() {
+            return wrappedCanPlay;
+          },
+          set(fn) {
+            if (typeof fn === 'function') innerCanPlay = fn;
+          },
+        });
+      } catch (_) {
+        HME.prototype.canPlayType = wrappedCanPlay;
+      }
+    }
+
+    const mc = win.navigator && win.navigator.mediaCapabilities;
+    if (mc && typeof mc.decodingInfo === 'function') {
+      const origDecodingInfo = mc.decodingInfo;
+      mc.decodingInfo = function (config) {
+        if (currentSettings().disableAv1 && isAv1Mime(config?.video?.contentType)) {
+          return win.Promise.resolve({
+            supported: false,
+            smooth: false,
+            powerEfficient: false,
+            keySystemAccess: null,
+          });
+        }
+        return origDecodingInfo.apply(this, arguments);
+      };
+    }
+  }
+
   function installAdBlock(win) {
     try {
       // Throws SecurityError for cross-origin frames -> skip them.
@@ -346,6 +419,7 @@
     try { patchXhrJson(win); } catch (_) {}
     try { patchJsonParse(win); } catch (_) {}
     try { patchResponseJson(win); } catch (_) {}
+    try { patchCodecChecks(win); } catch (_) {}
     try { patchIframeAccessors(win); } catch (_) {}
   }
 
@@ -576,6 +650,7 @@
   let menuOpen = false;
   let menuEl = null;
   let menuIdx = 0;
+  let reloadPending = false;
 
   function isBackKey(code) {
     return code === 27 || code === 8 || code === 461 || code === 4;
@@ -615,6 +690,18 @@
           const i = SPEEDS.indexOf(settings.playbackSpeed);
           settings.playbackSpeed = SPEEDS[(i + 1) % SPEEDS.length];
           applyPlaybackSpeed(attachedVideo);
+        },
+      },
+      {
+        label: 'Disable AV1 (Use VP9)',
+        value: () => (settings.disableAv1 ? 'ON' : 'OFF'),
+        action: () => {
+          if (reloadPending) return;
+          reloadPending = true;
+          settings.disableAv1 = !settings.disableAv1;
+          saveSettings();
+          showToast('Reloading to apply codec setting...');
+          setTimeout(() => location.reload(), 300);
         },
       },
       {

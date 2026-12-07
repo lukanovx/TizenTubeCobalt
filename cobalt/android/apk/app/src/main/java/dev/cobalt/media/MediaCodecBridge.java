@@ -108,6 +108,7 @@ class MediaCodecBridge {
   // execution environment and avoiding potential race conditions with the native layer.
   private final Handler mMainHandler = new Handler(Looper.getMainLooper());
   private volatile boolean mIsFlushing = false;
+  private volatile boolean mHadCodecError = false;
 
   private final MediaCodec.Callback mCallback;
   private double mPlaybackRate = 1.0;
@@ -309,6 +310,7 @@ class MediaCodecBridge {
         new MediaCodec.Callback() {
           @Override
           public void onError(MediaCodec codec, MediaCodec.CodecException e) {
+            mHadCodecError = true;
             synchronized (mNativeBridgeLock) {
               if (mNativeMediaCodecBridge == 0) {
                 return;
@@ -781,7 +783,12 @@ class MediaCodecBridge {
 
       // We skip calling stop() on Android 11, as this version has a race condition
       // if an error occurs during stop(). See b/369372033 for details.
-      if (android.os.Build.VERSION.SDK_INT == android.os.Build.VERSION_CODES.R) {
+      // Exception: MediaTek OMX decoders (OMX.MTK.*) release output Surface buffers
+      // asynchronously if stop() is skipped, causing InsufficientResources / reclaim
+      // deadlocks (~8.5s seek stalls) when the next decoder attaches to the same Surface.
+      boolean isMtkOmxCodec = mCodecName != null && mCodecName.startsWith("OMX.MTK.");
+      if (android.os.Build.VERSION.SDK_INT == android.os.Build.VERSION_CODES.R
+          && (!isMtkOmxCodec || mHadCodecError)) {
         Log.i(
             TAG,
             "Skipping stop() during destruction to avoid Android 11 framework bug: codec="
